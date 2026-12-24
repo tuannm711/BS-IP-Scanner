@@ -1,0 +1,234 @@
+//! Runs one scan: find hosts, try ports, ask for names.
+
+use crate::mac::Mac;
+use crate::probe::{Names, PingReply, Prober};
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Ports tried on silent hosts in other subnets when the user turned that on.
+pub const FALLBACK_PORTS: [u16; 5] = [80, 443, 445, 22, 3389];
+
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    pub targets: Vec<Ipv4Addr>,
+    pub ports: Vec<u16>,
+    /// Its MAC address answering for other addresses means proxy ARP, not a host.
+    pub gateway: Option<Ipv4Addr>,
+    pub discovery_workers: usize,
+    pub port_workers: usize,
+    pub per_host: usize,
+    pub ping_timeout: Duration,
+    pub ping_attempts: u32,
+    pub tcp_timeout: Duration,
+    pub name_timeout: Duration,
+    pub tcp_fallback: bool,
+}
+
+impl ScanOptions {
+    pub fn new(targets: Vec<Ipv4Addr>, ports: Vec<u16>) -> Self {
+        Self {
+            targets,
+            ports,
+            gateway: None,
+            discovery_workers: 128,
+            port_workers: 256,
+            per_host: 8,
+            ping_timeout: Duration::from_secs(1),
+            ping_attempts: 2,
+            tcp_timeout: Duration::from_millis(500),
+            name_timeout: Duration::from_secs(1),
+            tcp_fallback: false,
+        }
+    }
+
+    /// Slower, for old or fragile equipment.
+    pub fn gentle(mut self) -> Self {
+        (self.discovery_workers, self.port_workers, self.per_host) = (16, 16, 2);
+        self
+    }
+}
+
+/// Ends a running scan from another thread.
+#[derive(Debug, Clone, Default)]
+pub struct StopFlag(Arc<AtomicBool>);
+
+impl StopFlag {
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// One online host. `arp`, `ping` and `tcp` are the evidence that it is online.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    pub ip: Ipv4Addr,
+    pub mac: Option<Mac>,
+    /// The host answered ARP itself.
+    pub arp: bool,
+    pub ping: Option<PingReply>,
+    /// The port that answered when nothing else did.
+    pub tcp: Option<u16>,
+    pub open_ports: Vec<u16>,
+    pub names: Names,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Discovery,
+    Ports,
+    Names,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanEvent {
+    Progress { phase: Phase, done: usize, total: usize },
+    /// A host was found; its ports and names follow.
+    Found(Host),
+    PortOpen(Ipv4Addr, u16),
+    Named(Ipv4Addr, Names),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanReport {
+    pub hosts: Vec<Host>,
+    /// The user ended the scan, so missing hosts and ports mean nothing.
+    pub stopped: bool,
+}
+
+/// Calls `work` for every item on up to `workers` threads until done or stopped.
+fn pool<T: Sync>(workers: usize, items: &[T], stop: &StopFlag, work: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers.max(1).min(items.len()) {
+            scope.spawn(|| {
+                while !stop.is_set() {
+                    match items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        Some(item) => work(item),
+                        None => break,
+                    }
+                }
+            });
+        }
+    });
+}
+
+struct Progress<'a> {
+    phase: Phase,
+    done: AtomicUsize,
+    total: usize,
+    events: &'a Sender<ScanEvent>,
+}
+
+impl<'a> Progress<'a> {
+    fn new(phase: Phase, total: usize, events: &'a Sender<ScanEvent>) -> Self {
+        let _ = events.send(ScanEvent::Progress { phase, done: 0, total });
+        Self { phase, done: AtomicUsize::new(0), total, events }
+    }
+
+    fn step(&self) {
+        let done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        let event = ScanEvent::Progress { phase: self.phase, done, total: self.total };
+        let _ = self.events.send(event);
+    }
+}
+
+fn discover(
+    ip: Ipv4Addr,
+    gateway_mac: Option<Mac>,
+    o: &ScanOptions,
+    prober: &dyn Prober,
+    stop: &StopFlag,
+) -> Option<Host> {
+    let on_link = prober.is_on_link(ip);
+    let mac = if on_link { prober.arp(ip) } else { None };
+    let proxied = mac.is_some() && mac == gateway_mac && o.gateway != Some(ip);
+    if on_link && mac.is_none() {
+        // Without an ARP answer nothing else can reach a host in our own subnet.
+        return None;
+    }
+    let mac = mac.filter(|_| !proxied);
+    let ping = (0..o.ping_attempts.max(1))
+        .take_while(|_| !stop.is_set())
+        .find_map(|_| prober.ping(ip, o.ping_timeout));
+    let silent = mac.is_none() && ping.is_none();
+    let tcp = if silent && o.tcp_fallback {
+        FALLBACK_PORTS
+            .into_iter()
+            .take_while(|_| !stop.is_set())
+            .find(|port| prober.connects(ip, *port, o.tcp_timeout))
+    } else {
+        None
+    };
+    (!silent || tcp.is_some()).then(|| Host {
+        ip,
+        mac,
+        arp: mac.is_some(),
+        ping,
+        tcp,
+        open_ports: vec![],
+        names: Names::default(),
+    })
+}
+
+/// Runs the whole scan on the calling thread and its workers. Events arrive while it runs; it is
+/// fine when nobody listens.
+pub fn run(
+    o: &ScanOptions,
+    prober: &dyn Prober,
+    stop: &StopFlag,
+    events: &Sender<ScanEvent>,
+) -> ScanReport {
+    let gateway_mac = o.gateway.filter(|g| prober.is_on_link(*g)).and_then(|g| prober.arp(g));
+    let found = Mutex::new(BTreeMap::new());
+
+    let progress = Progress::new(Phase::Discovery, o.targets.len(), events);
+    pool(o.discovery_workers, &o.targets, stop, |ip| {
+        if let Some(host) = discover(*ip, gateway_mac, o, prober, stop) {
+            let _ = events.send(ScanEvent::Found(host.clone()));
+            found.lock().unwrap().insert(*ip, host);
+        }
+        progress.step();
+    });
+    let online: Vec<Ipv4Addr> = found.lock().unwrap().keys().copied().collect();
+
+    // Each host gets `per_host` lanes that try their ports one after the other, so no host ever
+    // sees more connections at once.
+    let lanes: Vec<(Ipv4Addr, usize)> = (0..o.per_host.max(1).min(o.ports.len()))
+        .flat_map(|lane| online.iter().map(move |ip| (*ip, lane)))
+        .collect();
+    let progress = Progress::new(Phase::Ports, online.len() * o.ports.len(), events);
+    pool(o.port_workers, &lanes, stop, |(ip, lane)| {
+        for port in o.ports.iter().skip(*lane).step_by(o.per_host.max(1)) {
+            if stop.is_set() {
+                return;
+            }
+            if prober.connects(*ip, *port, o.tcp_timeout) {
+                let _ = events.send(ScanEvent::PortOpen(*ip, *port));
+                found.lock().unwrap().get_mut(ip).expect("host is online").open_ports.push(*port);
+            }
+            progress.step();
+        }
+    });
+
+    let progress = Progress::new(Phase::Names, online.len(), events);
+    pool(o.discovery_workers, &online, stop, |ip| {
+        let names = prober.names(*ip, o.name_timeout);
+        let _ = events.send(ScanEvent::Named(*ip, names.clone()));
+        found.lock().unwrap().get_mut(ip).expect("host is online").names = names;
+        progress.step();
+    });
+
+    let mut hosts: Vec<Host> = found.into_inner().unwrap().into_values().collect();
+    for host in &mut hosts {
+        host.open_ports.sort_unstable();
+    }
+    ScanReport { hosts, stopped: stop.is_set() }
+}

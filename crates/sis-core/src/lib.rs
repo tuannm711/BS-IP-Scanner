@@ -4,5 +4,7 @@ pub mod dns;
 pub mod mac;
 pub mod netbios;
 pub mod oui;
+pub mod probe;
+pub mod scan;
 pub mod target;
 pub mod text;
