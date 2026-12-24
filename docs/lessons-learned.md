@@ -212,6 +212,15 @@
   written out in `toast.rs`.
 - **Lesson:** look for the feature in the `Cargo.toml` of the crate before planning with it.
 
+## L-30: a try-out started with the real data folder
+
+- **Problem:** the release exe, started for a quick look, used `%LOCALAPPDATA%` instead of a temporary folder.
+  The folder was new and empty, so nothing was lost.
+- **Cause:** `pwsh -Command '…$args[0]…' path` does not fill `$args`; `BSIP_DATA_DIR` was set to nothing,
+  which PowerShell treats as "not set".
+- **Fix:** a script file with a mandatory parameter that checks that the folder exists.
+- **Lesson:** never start the app by hand from a line that can lose `BSIP_DATA_DIR`; check the variable first.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
