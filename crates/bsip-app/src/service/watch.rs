@@ -39,7 +39,7 @@ const PING: Duration = Duration::from_secs(1);
 const SEND_AGAIN: i64 = 60;
 const REFUSED_AGAIN: i64 = 900;
 /// The topic of everything that the list of outages can say better at the end of quiet hours.
-const OUTAGES: &str = "outages";
+pub const OUTAGES: &str = "outages";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendError {
@@ -59,7 +59,7 @@ pub struct Outside {
     pub network: Arc<dyn Network>,
     pub post: Arc<dyn Post>,
     /// Decrypts the token of the bot.
-    pub reveal: fn(&str) -> Option<String>,
+    pub reveal: fn(&str) -> Option<zeroize::Zeroizing<String>>,
 }
 
 /// One question of a round.
@@ -1152,7 +1152,7 @@ mod tests {
             let outside = Outside {
                 network: Arc::new(self.fake.clone()),
                 post: Arc::new(self.fake.clone()),
-                reveal: |text| (text == "sealed").then(|| "open sesame".into()),
+                reveal: |text| (text == "sealed").then(|| "open sesame".to_string().into()),
             };
             let service = Service::new(store, outside, Log::new(&self.folder), self.now).unwrap();
             self.service = Some(service);

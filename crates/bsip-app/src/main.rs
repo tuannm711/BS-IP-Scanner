@@ -14,6 +14,7 @@ mod measure;
 mod model;
 mod network;
 mod open;
+mod png;
 mod print;
 mod run;
 mod save;
@@ -29,6 +30,7 @@ mod words;
 mod worker;
 
 use eframe::egui;
+use service::Start;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,11 +38,26 @@ use std::sync::Arc;
 pub const NAME: &str = "BS IP Scanner";
 pub const DATA_FILE: &str = "bs-ip-scanner.db";
 
-fn data_folder() -> PathBuf {
+/// The folder of this user. The file that keeps a second window away is always here.
+pub fn own_folder() -> PathBuf {
     if let Some(folder) = std::env::var_os("BSIP_DATA_DIR") {
         return folder.into();
     }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(NAME)
+}
+
+/// Where the data is: with monitoring in the folder that the service can read as well.
+fn data_folder() -> PathBuf {
+    let own = own_folder();
+    if std::env::var_os("BSIP_DATA_DIR").is_some() {
+        return own;
+    }
+    let can_write = |folder: &PathBuf| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).open(folder.join(DATA_FILE)).is_ok()
+    };
+    let shared = service::install::home().filter(|h| service::install::is_ours(h));
+    shared.filter(can_write).unwrap_or(own)
 }
 
 /// Holds a file that only one program can have open. None when the app already runs.
@@ -93,11 +110,23 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
-    let folder = data_folder();
-    let Some(_lock) = lock(&folder) else {
+    match Start::from_args(std::env::args().skip(1)) {
+        Start::Window => return window(),
+        Start::Service => service::host::run(),
+        Start::Tray => service::tray::run(),
+        Start::Link(link) => service::tray::follow(&link),
+        Start::Install(user) => std::process::exit(service::install::help(Some(&user))),
+        Start::Remove => std::process::exit(service::install::help(None)),
+    }
+    Ok(())
+}
+
+fn window() -> eframe::Result<()> {
+    let Some(_lock) = lock(&own_folder()) else {
         show_running_window();
         return Ok(());
     };
+    let folder = data_folder();
     #[allow(unused_mut)]
     let mut network: Arc<dyn network::Network> = Arc::new(network::WindowsNetwork);
     #[cfg(debug_assertions)]

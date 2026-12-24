@@ -117,18 +117,73 @@ fn request(
         let headers = read_headers(&request)?;
         // The first line is "HTTP/1.1 200 OK".
         let status = headers.split_whitespace().nth(1)?.parse().ok()?;
-        let mut body = vec![0u8; MAX_BODY];
-        let mut have = 0;
-        while have < MAX_BODY && Instant::now() < end {
-            let (mut got, room) = (0u32, (MAX_BODY - have) as u32);
-            let into = body[have..].as_mut_ptr().cast();
-            if WinHttpReadData(request.0, into, room, &mut got) == 0 || got == 0 {
-                break;
-            }
-            have += got as usize;
-        }
-        body.truncate(have);
+        let body = read_body(&request, end);
         Some(Reply { status, headers, body })
+    }
+}
+
+/// The body, up to the most that is ever read.
+fn read_body(request: &Handle, end: Instant) -> Vec<u8> {
+    let mut body = vec![0u8; MAX_BODY];
+    let mut have = 0;
+    while have < MAX_BODY && Instant::now() < end {
+        let (mut got, room) = (0u32, (MAX_BODY - have) as u32);
+        let into = body[have..].as_mut_ptr().cast();
+        // SAFETY: there is room for `room` bytes behind `into`.
+        if unsafe { WinHttpReadData(request.0, into, room, &mut got) } == 0 || got == 0 {
+            break;
+        }
+        have += got as usize;
+    }
+    body.truncate(have);
+    body
+}
+
+/// Sends a form to a server on the internet. Unlike with devices the certificate has to be right,
+/// and the proxy of this computer is used. Gives the status and the body.
+pub fn post_form(
+    host: &str,
+    path: &str,
+    form: &str,
+    timeout: Duration,
+) -> Option<(u16, Vec<u8>)> {
+    let end = Instant::now() + timeout;
+    let ms = timeout.as_millis().clamp(1, 60_000) as i32;
+    let (agent, host, path) = (wide("BS IP Scanner"), wide(host), wide(path));
+    let (verb, kind) = (wide("POST"), wide("Content-Type: application/x-www-form-urlencoded"));
+    // SAFETY: every text ends with zero and lives until the end of the function, as do the form
+    // and the handles, which are dropped in the opposite order.
+    unsafe {
+        let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+        let session = Handle::new(WinHttpOpen(agent.as_ptr(), proxy, null(), null(), 0))?;
+        if WinHttpSetTimeouts(session.0, ms, ms, ms, ms) == 0 {
+            return None;
+        }
+        session.set(WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, ms as u32);
+        let new = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        if !session.set(WINHTTP_OPTION_SECURE_PROTOCOLS, new | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3)
+            && !session.set(WINHTTP_OPTION_SECURE_PROTOCOLS, new)
+        {
+            return None;
+        }
+        let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), 443, 0))?;
+        let (verb, path, flags) = (verb.as_ptr(), path.as_ptr(), WINHTTP_FLAG_SECURE);
+        let request = WinHttpOpenRequest(connection.0, verb, path, null(), null(), null(), flags);
+        let request = Handle::new(request)?;
+        let off = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS;
+        if !request.set(WINHTTP_OPTION_DISABLE_FEATURE, off) {
+            return None;
+        }
+        let (len, data) = (form.len() as u32, form.as_ptr().cast());
+        let kind_len = kind.len() as u32 - 1;
+        if WinHttpSendRequest(request.0, kind.as_ptr(), kind_len, data, len, len, 0) == 0
+            || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0
+        {
+            return None;
+        }
+        let headers = read_headers(&request)?;
+        let status = headers.split_whitespace().nth(1)?.parse().ok()?;
+        Some((status, read_body(&request, end)))
     }
 }
 
