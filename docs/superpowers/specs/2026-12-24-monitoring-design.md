@@ -1,6 +1,7 @@
 # Phase 2: monitoring
 
-Approved by the owner on 2026-12-24 as Figma frames 59 to 75, with Telegram (frame 72).
+Approved by the owner on 2026-12-24 as Figma frames 59 to 75, with Telegram (frame 72). Built the same
+day; what needs a real computer or network is in `docs/open-checks.md`.
 
 ## 1. What it does
 
@@ -34,11 +35,13 @@ A service cannot show anything on the screen of the user, which is why the tray 
    user who asked. The account that gives the rights can be another one.
 2. The helper copies the exe to `C:\Program Files\BS IP Scanner`. A service must not run from a
    folder where a normal program can replace it. It creates `C:\ProgramData\BS IP Scanner`, which
-   only this user, the service, SYSTEM and administrators can open, and creates the service
+   only this user, the service, SYSTEM and administrators can open. "The service" is its own SID
+   (`NT SERVICE\BSIPScanner`), not everything that runs as `LocalService`. It creates the service
    `BSIPScanner` (starts with Windows, delayed). The user may start and stop it without rights.
 3. The window closes its database, moves it into the new folder, opens it there and starts the
    service. When any step fails, the database is opened where it was, and the reason is shown.
-4. The tray is entered under `Run` of the user and started.
+4. The tray is entered under `Run` of the user and started. The switch "Biểu tượng ở góc màn hình"
+   hides only the icon: the program goes on, because it also shows the notices.
 
 Turning off does the same backwards. The history stays unless the user ticks the box.
 
@@ -60,7 +63,8 @@ SQLite in WAL mode allows it. Writing transactions start as `IMMEDIATE` and wait
 
 ## 3. When it measures
 
-Every second the service decides one of: running, paused by the user, no network, elsewhere, no site.
+Every second the service decides one of: running, paused by the user, no network, elsewhere, place
+unclear, no site.
 
 - It measures only the site whose gateway MAC address answers here (`Site::presence` is `Here`).
   Several sites can be turned on; the computer watches the one where it stands.
@@ -106,8 +110,11 @@ Schema 5. Times are seconds since 1970.
   afterwards, so the strips, the percentage and the list of outages never disagree (L-12).
 - `outage`: target, kind, start, end, when it was found, when the user handled it and the note.
 - `notice`: what is to be told, to whom it still has to go.
-- `service`: one row, the state of the service and the wishes of the user.
-- `scan.by_service`, and the lease `scanning`.
+- `service`: one row, the state of the service and the wishes of the user. `checked` is the exact time of
+  the last round; the minutes are rounded and cannot tell it.
+- `scan.by_service`, and the lease `scanning`. Scans of the service without ports ("Tìm thiết bị") are
+  deleted after 7 days; with one every half hour they would bury the others.
+- An outage that nobody handled stops waiting on the Changes screen after 30 days.
 
 "Có mặt" is the time present divided by the time measured.
 

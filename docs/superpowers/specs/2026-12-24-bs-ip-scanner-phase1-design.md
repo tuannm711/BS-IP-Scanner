@@ -62,8 +62,9 @@ crates/
   bsip-app/    egui app: screens, theme, background jobs
 ```
 
-Phase 2 adds `bsip-service`, which uses the same `bsip-core`. When the service is on, the app will talk
-to it instead of scanning itself, so two engines never scan at once.
+Phase 2 added the background service. It is the same exe with `--service`, not a crate of its own, and
+shares the database with the window; a lease in the database keeps two scans from running at once. See
+`2026-12-24-monitoring-design.md`.
 
 | `bsip-core` module | Does | Depends on |
 |---|---|---|
