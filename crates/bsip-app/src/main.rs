@@ -5,11 +5,13 @@ mod app;
 #[cfg(debug_assertions)]
 mod demo;
 mod i18n;
-#[allow(dead_code)] // Icons for device types wait for the identification.
 mod icons;
+mod logo;
+mod measure;
 mod model;
 mod network;
 mod open;
+mod save;
 mod screens;
 mod settings;
 #[cfg(debug_assertions)]
@@ -78,33 +80,8 @@ fn message(text: &str) {
     }
 }
 
-/// The violet square with the scan icon, painted here so that no picture file is needed.
 fn window_icon() -> egui::IconData {
-    let n = 64usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    let segments: Vec<_> = icons::SCAN.iter().flat_map(|line| line.windows(2)).collect();
-    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, y) = ((i % n) as f32 + 0.5, (i / n) as f32 + 0.5);
-        let r = 15.0;
-        let (cx, cy) = (x.clamp(r, n as f32 - r), y.clamp(r, n as f32 - r));
-        if (x - cx).hypot(y - cy) > r {
-            continue;
-        }
-        // The distance to the nearest line of the icon, which fills the middle 40 pixels.
-        let (px, py) = ((x - 12.0) / 2.5, (y - 12.0) / 2.5);
-        let distance = |s: &[[f32; 2]]| {
-            let ([ax, ay], [bx, by]) = (s[0], s[1]);
-            let (dx, dy) = (bx - ax, by - ay);
-            let t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy).max(1e-6);
-            let t = t.clamp(0.0, 1.0);
-            (px - ax - t * dx).hypot(py - ay - t * dy)
-        };
-        let near = segments.iter().map(|s| distance(s)).fold(f32::MAX, f32::min);
-        let white = ((0.67 - near) * 2.5 + 0.5).clamp(0.0, 1.0);
-        let mix = |c: u8| (f32::from(c) + (255.0 - f32::from(c)) * white) as u8;
-        pixel.copy_from_slice(&[mix(0x5B), mix(0x47), mix(0xF5), 255]);
-    }
-    egui::IconData { rgba, width: n as u32, height: n as u32 }
+    egui::IconData { rgba: logo::paint(64), width: 64, height: 64 }
 }
 
 fn main() -> eframe::Result<()> {

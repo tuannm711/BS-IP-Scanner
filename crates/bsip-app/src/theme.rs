@@ -139,6 +139,7 @@ pub enum Tile {
     Yellow,
     Pink,
     Grey,
+    Teal,
 }
 
 impl Tile {
@@ -149,10 +150,18 @@ impl Tile {
             Tile::Yellow => ((0xFFF2D6, 0xD98A00), (0x42311E, 0xE2A740)),
             Tile::Pink => ((0xFFE6EA, 0xE11D48), (0x43192D, 0xE85676)),
             Tile::Grey => ((0xEEF0F6, 0x5B6283), (0x26283A, 0x8489A2)),
+            Tile::Teal => ((0xDDF7F1, 0x0F9488), (0x13343B, 0x3FB5AA)),
         };
         let (bg, fg) = if pal().dark { dark } else { light };
         (hex(bg), hex(fg))
     }
+}
+
+/// The colours of the lines in a chart. Their names are in the table below it.
+pub fn line_color(place: usize) -> Color32 {
+    const LIGHT: [u32; 6] = [0x5B47F5, 0xEA6A0C, 0x0F9488, 0xBE185D, 0x0369A1, 0x5F8A0B];
+    const DARK: [u32; 6] = [0x8475F7, 0xF08A3C, 0x3FB5AA, 0xE85FA0, 0x4BA3DB, 0x9BC53D];
+    hex(if pal().dark { DARK } else { LIGHT }[place % 6])
 }
 
 // Fonts. They come from Windows, so nothing is downloaded or bundled.
@@ -400,9 +409,18 @@ impl Button<'_> {
         self
     }
 
+    /// The room for the icon and the gap behind it.
+    fn icon_width(&self) -> f32 {
+        match (self.icon.is_some(), self.label.is_empty()) {
+            (false, _) => 0.0,
+            (true, false) => 22.0,
+            (true, true) => 14.0,
+        }
+    }
+
     /// The width with everything readable.
     pub fn natural_width(&self, ui: &Ui) -> f32 {
-        let icon_w = if self.icon.is_some() { 22.0 } else { 0.0 };
+        let icon_w = self.icon_width();
         width_of(ui, self.label, semi(13.5)).ceil() + icon_w + 24.0
     }
 }
@@ -410,7 +428,7 @@ impl Button<'_> {
 impl egui::Widget for Button<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let p = pal();
-        let icon_w = if self.icon.is_some() { 22.0 } else { 0.0 };
+        let icon_w = self.icon_width();
         let natural = self.natural_width(ui);
         let size = vec2(self.width.unwrap_or(natural), CONTROL_H);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -474,6 +492,34 @@ pub fn number(
     let changed = ui.add_sized(vec2(width, CONTROL_H), drag).changed();
     ui.style_mut().override_font_id = None;
     changed
+}
+
+/// Two or more views of one screen, at the right end of `rect`.
+pub fn views<T: PartialEq + Copy>(ui: &mut Ui, rect: Rect, value: &mut T, items: &[(T, &str)]) {
+    let p = pal();
+    let font = semi(13.5);
+    let widths: Vec<f32> =
+        items.iter().map(|(_, label)| width_of(ui, label, font.clone()).ceil() + 24.0).collect();
+    let size = vec2(widths.iter().sum::<f32>() + 6.0, 34.0);
+    let all = Align2::RIGHT_CENTER.anchor_size(rect.right_center(), size);
+    ui.painter().rect_filled(all, CornerRadius::same(8), p.hover);
+    let mut x = all.left() + 3.0;
+    for ((item, label), width) in items.iter().zip(widths) {
+        let part = Rect::from_min_size(pos2(x, all.top() + 3.0), vec2(width, 28.0));
+        x += width;
+        let on = *value == *item;
+        let response = ui.interact(part, ui.id().with(("view", *label)), Sense::click());
+        response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *label));
+        let color = if on || response.hovered() { p.accent_dark } else { p.text2 };
+        if on {
+            ui.painter().rect_filled(part, CornerRadius::same(6), p.surface);
+        }
+        let at = part.left_center() + vec2(12.0, 0.0);
+        text(ui.painter(), at, width, label, font.clone(), color);
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            *value = *item;
+        }
+    }
 }
 
 /// Buttons of which one is chosen.
@@ -797,7 +843,7 @@ impl RowUi<'_> {
 pub fn table<K: std::hash::Hash>(
     ui: &mut Ui,
     rect: Rect,
-    (id, columns, rows): (&str, &[Column], usize),
+    (id, columns, rows, row_h): (&str, &[Column], usize, f32),
     // What a row stands for. Its menu stays with it when rows are added above.
     key: impl Fn(usize) -> K,
     selected: impl Fn(usize) -> bool,
@@ -819,9 +865,9 @@ pub fn table<K: std::hash::Hash>(
     at(ui, body, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let area = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
-        area.show_rows(ui, ROW_H, rows, |ui, range| {
+        area.show_rows(ui, row_h, rows, |ui, range| {
             for i in range {
-                let size = vec2(ui.available_width(), ROW_H);
+                let size = vec2(ui.available_width(), row_h);
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let response = ui.interact(rect, egui::Id::new((id, key(i))), Sense::click());
                 let fill = match selected(i) {

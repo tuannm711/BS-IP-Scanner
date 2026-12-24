@@ -3,13 +3,24 @@
 use chrono::{DateTime, Local, TimeZone};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(test))]
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
+// Tests run side by side in one program, and each has its own language.
+#[cfg(test)]
+thread_local!(static ENGLISH: AtomicBool = const { AtomicBool::new(false) });
+
 pub fn set_english(on: bool) {
+    #[cfg(test)]
+    ENGLISH.with(|e| e.store(on, Ordering::Relaxed));
+    #[cfg(not(test))]
     ENGLISH.store(on, Ordering::Relaxed);
 }
 
 pub fn is_english() -> bool {
+    #[cfg(test)]
+    return ENGLISH.with(|e| e.load(Ordering::Relaxed));
+    #[cfg(not(test))]
     ENGLISH.load(Ordering::Relaxed)
 }
 
@@ -45,6 +56,17 @@ fn days_ago(time: i64, now: i64) -> i64 {
 
 pub fn date(time: i64) -> String {
     local(time).format("%d/%m/%Y").to_string()
+}
+
+/// `24/12/2026 09:42`, for lists and files.
+pub fn date_time(time: i64) -> String {
+    local(time).format("%d/%m/%Y %H:%M").to_string()
+}
+
+/// One digit after the comma, or after the point in English.
+pub fn decimal(value: f32) -> String {
+    let text = format!("{value:.1}");
+    if is_english() { text } else { text.replace('.', ",") }
 }
 
 pub fn clock(time: i64) -> String {

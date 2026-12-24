@@ -11,6 +11,16 @@ pub struct PingReply {
     pub ttl: u8,
 }
 
+/// Who answered a ping that may end on the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Echo {
+    Target,
+    /// A router where the packet had made enough hops.
+    Passed,
+    /// Somebody says that the target cannot be reached.
+    Refused,
+}
+
 /// Names of one host, by source.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Names {
@@ -37,6 +47,14 @@ pub trait Prober: Sync {
     /// True when the port accepts a connection. Sends no data.
     fn connects(&self, ip: Ipv4Addr, port: u16, timeout: Duration) -> bool;
     fn names(&self, ip: Ipv4Addr, timeout: Duration) -> Names;
+    /// Only the name that the DNS server knows. Sends nothing to the host.
+    fn dns_name(&self, _ip: Ipv4Addr, _timeout: Duration) -> Option<String> {
+        None
+    }
+    /// A ping that ends after `ttl` hops: who answered, and after how many milliseconds.
+    fn echo(&self, _ip: Ipv4Addr, _ttl: u8, _timeout: Duration) -> Option<(Ipv4Addr, f32, Echo)> {
+        None
+    }
     /// Asks everybody in the subnets of `hosts` once. Answers of others are left out.
     fn ask_all(&self, _hosts: &[Ipv4Addr], _timeout: Duration) -> Told {
         vec![]

@@ -6,18 +6,20 @@ mod http;
 use crate::identify::{Clue, Question, Told};
 use crate::mac::Mac;
 use crate::net::{dns_server_for, Adapter};
-use crate::probe::{Names, PingReply, Prober};
+use crate::probe::{Echo, Names, PingReply, Prober};
 use crate::{dns, netbios};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, SendARP,
     GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, ICMP_ECHO_REPLY,
-    IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH, IP_OPTION_INFORMATION, IP_SUCCESS,
+    IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH, IP_DEST_HOST_UNREACHABLE,
+    IP_DEST_NET_UNREACHABLE, IP_DEST_PORT_UNREACHABLE, IP_DEST_PROT_UNREACHABLE,
+    IP_OPTION_INFORMATION, IP_SUCCESS, IP_TTL_EXPIRED_TRANSIT,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKET_ADDRESS};
@@ -112,6 +114,38 @@ fn random_id() -> u16 {
     RandomState::new().build_hasher().finish() as u16
 }
 
+/// One ping, and how many milliseconds the answer took. Windows itself counts whole ones only.
+fn icmp(ip: Ipv4Addr, ttl: u8, timeout: Duration) -> Option<(ICMP_ECHO_REPLY, f32)> {
+    const DATA: [u8; 32] = *b"BS IP Scanner ping..............";
+    let mut reply = [0u64; 32];
+    let ms = timeout.as_millis().clamp(1, 60_000) as u32;
+    let options = IP_OPTION_INFORMATION {
+        Ttl: ttl,
+        Tos: 0,
+        Flags: 0,
+        OptionsSize: 0,
+        OptionsData: null_mut(),
+    };
+    // SAFETY: the reply buffer holds one ICMP_ECHO_REPLY, the data and the 8 bytes Windows asks
+    // for on top; it is aligned for the structure. The handle is closed on every path. The
+    // pointers inside the copy that is returned are never followed.
+    unsafe {
+        let handle = IcmpCreateFile();
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let size = std::mem::size_of_val(&reply) as u32;
+        let start = Instant::now();
+        let count = IcmpSendEcho(
+            handle, raw(ip), DATA.as_ptr().cast(), DATA.len() as u16, &options,
+            reply.as_mut_ptr().cast(), size, ms,
+        );
+        let took = start.elapsed().as_secs_f32() * 1000.0;
+        IcmpCloseHandle(handle);
+        (count > 0).then(|| (*reply.as_ptr().cast::<ICMP_ECHO_REPLY>(), took))
+    }
+}
+
 pub struct WindowsProber {
     adapters: Vec<Adapter>,
 }
@@ -146,33 +180,28 @@ impl Prober for WindowsProber {
     }
 
     fn ping(&self, ip: Ipv4Addr, timeout: Duration) -> Option<PingReply> {
-        const DATA: [u8; 32] = *b"BS IP Scanner ping..............";
-        let mut reply = [0u64; 32];
-        let ms = timeout.as_millis().clamp(1, 60_000) as u32;
-        let options = IP_OPTION_INFORMATION {
-            Ttl: 128,
-            Tos: 0,
-            Flags: 0,
-            OptionsSize: 0,
-            OptionsData: null_mut(),
+        let (echo, _) = icmp(ip, 128, timeout)?;
+        (echo.Status == IP_SUCCESS && echo.Address == raw(ip))
+            .then_some(PingReply { rtt_ms: echo.RoundTripTime, ttl: echo.Options.Ttl })
+    }
+
+    fn echo(&self, ip: Ipv4Addr, ttl: u8, timeout: Duration) -> Option<(Ipv4Addr, f32, Echo)> {
+        let (reply, ms) = icmp(ip, ttl, timeout)?;
+        let from = Ipv4Addr::from(reply.Address.to_ne_bytes());
+        let echo = match reply.Status {
+            IP_SUCCESS if from == ip => Echo::Target,
+            IP_TTL_EXPIRED_TRANSIT => Echo::Passed,
+            IP_DEST_NET_UNREACHABLE | IP_DEST_HOST_UNREACHABLE | IP_DEST_PROT_UNREACHABLE
+            | IP_DEST_PORT_UNREACHABLE => Echo::Refused,
+            _ => return None,
         };
-        // SAFETY: the reply buffer holds one ICMP_ECHO_REPLY, the data and the 8 bytes Windows asks
-        // for on top; it is aligned for the structure. The handle is closed on every path.
-        unsafe {
-            let handle = IcmpCreateFile();
-            if handle == INVALID_HANDLE_VALUE {
-                return None;
-            }
-            let size = std::mem::size_of_val(&reply) as u32;
-            let count = IcmpSendEcho(
-                handle, raw(ip), DATA.as_ptr().cast(), DATA.len() as u16, &options,
-                reply.as_mut_ptr().cast(), size, ms,
-            );
-            IcmpCloseHandle(handle);
-            let echo = &*reply.as_ptr().cast::<ICMP_ECHO_REPLY>();
-            (count > 0 && echo.Status == IP_SUCCESS && echo.Address == raw(ip))
-                .then_some(PingReply { rtt_ms: echo.RoundTripTime, ttl: echo.Options.Ttl })
-        }
+        (!from.is_unspecified()).then_some((from, ms, echo))
+    }
+
+    fn dns_name(&self, ip: Ipv4Addr, timeout: Duration) -> Option<String> {
+        let (server, id) = (dns_server_for(&self.adapters, ip)?, random_id());
+        let reply = ask((server, 53).into(), &dns::ptr_query(id, ip, false), timeout)?;
+        dns::ptr_answer(&reply, id)
     }
 
     fn connects(&self, ip: Ipv4Addr, port: u16, timeout: Duration) -> bool {
@@ -185,13 +214,8 @@ impl Prober for WindowsProber {
             let netbios = std::env::var("COMPUTERNAME").ok();
             return Names { netbios, ..Names::default() };
         }
-        let server = dns_server_for(&self.adapters, ip);
         std::thread::scope(|scope| {
-            let dns = scope.spawn(|| {
-                let id = random_id();
-                let reply = ask((server?, 53).into(), &dns::ptr_query(id, ip, false), timeout)?;
-                dns::ptr_answer(&reply, id)
-            });
+            let dns = scope.spawn(|| self.dns_name(ip, timeout));
             let mdns = scope.spawn(|| {
                 let id = random_id();
                 let reply = ask((ip, 5353).into(), &dns::ptr_query(id, ip, true), timeout)?;

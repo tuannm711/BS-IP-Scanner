@@ -10,6 +10,7 @@ use eframe::egui::Ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Do {
+    Ping,
     Web(u16),
     RemoteDesktop,
     Ssh,
@@ -44,6 +45,8 @@ pub fn show(ui: &mut Ui, row: &Row, tested: &[u16]) -> Option<Do> {
             }
         });
     };
+    let below = tr("Xem độ trễ và mất gói theo thời gian", "Delay and lost packets over time");
+    item(ui, icons::PULSE, tr("Ping liên tục", "Continuous ping"), below, Some(Do::Ping));
     let web = open::web_port(row.ports());
     let below = match web {
         Some(port) => trf!("Cổng {}", "Port {}", port),
@@ -78,6 +81,7 @@ impl App {
             ui.ctx().copy_text(text);
         };
         match action {
+            Do::Ping => self.attempt(Then::Ping(row.ip)),
             Do::CopyIp => copy(row.ip.to_string()),
             Do::CopyMac(mac) => copy(mac.to_string()),
             Do::Web(port) => open::web(row.ip, port),

@@ -6,7 +6,7 @@ mod scans;
 mod sites;
 
 pub use devices::{HandledFinding, OpenFinding};
-pub use scans::{Hosts, Scan, Sighting, Status, Summary};
+pub use scans::{Hosts, Scan, ScanLine, Sighting, Status, Summary};
 pub use sites::SiteNumbers;
 
 use crate::mac::Mac;

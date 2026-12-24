@@ -104,12 +104,20 @@ impl App {
         let about = tr("Mọi thiết bị từng thấy ở địa điểm này", "Every device seen at this site");
         let at = head.left_center() + vec2(x, 2.0);
         theme::text(ui.painter(), at, 500.0, about, theme::regular(13.0), p.text2);
+        let label = tr("Xuất Excel", "Export");
+        let button = theme::button(Kind::Secondary, label).icon(icons::DOWNLOAD);
+        let free = !self.exporting && !self.data.devices.is_empty();
+        let export = theme::at_right(ui, head, |ui| ui.add_enabled(free, button));
+        let export = export.on_hover_text(tr(
+            "Lưu danh sách đang hiện thành tệp Excel hoặc CSV",
+            "Save this list as an Excel or CSV file",
+        ));
         let (left, right) = split(rest);
-        self.device_list(ui, left);
+        self.device_list(ui, left, export.clicked());
         self.device_form(ui, right);
     }
 
-    fn device_list(&mut self, ui: &mut Ui, mut rect: Rect) {
+    fn device_list(&mut self, ui: &mut Ui, mut rect: Rect, export: bool) {
         let p = pal();
         let known = || self.rows.iter().filter(|r| r.device.is_some());
         let count = |f: Filter| known().filter(|r| f.takes(r)).count();
@@ -138,6 +146,7 @@ impl App {
             known().filter(|r| chosen.takes(r) && r.matches(&self.devices_ui.search)).collect();
         // What waits for a decision comes first.
         shown.sort_by_key(|r| (r.state == State::Approved, r.state == State::NotAllowed, r.ip));
+        let table = export.then(|| self.device_table(tr("Thiết bị", "Devices"), &shown));
 
         let inner = theme::card_at(ui.painter(), rect);
         let mut body = inner;
@@ -167,7 +176,7 @@ impl App {
                 action = Some((what, shown[i].clone()));
             }
         };
-        let list = ("devices", &columns[..], shown.len());
+        let list = ("devices", &columns[..], shown.len(), theme::ROW_H);
         let ticks = &mut self.devices_ui.checked;
         let paint = |ui: &mut theme::RowUi, i: usize| {
             let row = shown[i];
@@ -231,6 +240,9 @@ impl App {
         }
         if let Some((what, row)) = action {
             self.device_action(ui, what, &row);
+        }
+        if let Some(table) = table {
+            self.export(table);
         }
     }
 

@@ -3,11 +3,12 @@
 
 use crate::i18n::now;
 use crate::network::Network;
+use crate::screens::tools::Target;
 use bsip_core::device::{Details, State};
 use bsip_core::identify::{observed, Clue, Field, Question};
 use bsip_core::mac::Mac;
 use bsip_core::net::Adapter;
-use bsip_core::probe::{Names, PingReply, Prober};
+use bsip_core::probe::{Echo, Names, PingReply, Prober};
 use bsip_core::scan::Host;
 use bsip_core::site::{Range, Site, Vlan};
 use bsip_core::store::{Status, Store, StoreError};
@@ -15,7 +16,7 @@ use bsip_core::target::{parse_targets, COMMON_PORTS};
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const GATEWAY: &str = "00:1D:AA:4F:12:08";
 
@@ -26,7 +27,7 @@ const KNOWN: [Entry; 13] = [
     (1, GATEWAY, "GW-VIGOR", &[22, 53, 80, 443]),
     (2, "00:1B:54:10:20:30", "SW-TANG-1", &[22, 80, 443]),
     (10, "00:15:5D:01:0A:10", "SRV-FILE01", &[135, 139, 445, 3389]),
-    (15, "00:11:32:5A:77:01", "NAS-BACKUP", &[21, 22, 80, 139, 443, 445]),
+    (15, "00:11:32:5A:77:01", "NAS-BACKUP", &[22, 80, 139, 443, 445]),
     (21, "3C:52:82:11:22:01", "PC-KETOAN-01", &[135, 139, 445]),
     (22, "3C:52:82:11:22:02", "PC-KETOAN-02", &[135, 139, 445]),
     (24, "3C:52:82:11:22:09", "LAPTOP-GIAMDOC", &[445]),
@@ -37,6 +38,19 @@ const KNOWN: [Entry; 13] = [
     (120, "8C:79:F5:01:02:03", "TV-PHONG-HOP", &[8080, 8443]),
     (142, "3C:52:82:11:22:30", "PC-KHO-02", &[135, 139, 445]),
 ];
+/// Another address than today, a port that is closed now, and ports that are open now.
+fn earlier(mut host: Host) -> Host {
+    let ports = &mut host.open_ports;
+    match host.ip.octets()[3] {
+        22 => host.ip = ip(47),
+        10 => ports.retain(|p| *p != 3389),
+        50 => ports.retain(|p| *p != 631),
+        15 => ports.insert(0, 21),
+        _ => {}
+    }
+    host
+}
+
 const NEW: [Entry; 3] = [
     (77, "D6:3A:91:0C:5E:22", "", &[]),
     (88, "5C:A6:E6:21:9B:40", "TL-WA1201", &[22, 80, 443]),
@@ -166,10 +180,49 @@ impl Prober for Demo {
         host_at(ip.octets()[3]).map(|h| h.names).unwrap_or_default()
     }
 
+    fn dns_name(&self, ip: Ipv4Addr, _: Duration) -> Option<String> {
+        (ip == Ipv4Addr::new(8, 8, 8, 8)).then(|| "dns.google".into())
+    }
+
+    fn echo(&self, ip: Ipv4Addr, ttl: u8, _: Duration) -> Option<(Ipv4Addr, f32, Echo)> {
+        self.wait(20);
+        let time = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().subsec_nanos();
+        let ms = |base: f32| base + (time / 100 % 7) as f32 * 0.1;
+        if self.is_on_link(ip) {
+            let n = ip.octets()[3];
+            return is_online(n).then(|| (ip, ms(0.6 + f32::from(n) * 0.08), Echo::Target));
+        }
+        let hop = |ip: [u8; 4], base| Some((ip.into(), ms(base), Echo::Passed));
+        match ttl {
+            1 => hop([192, 168, 1, 1], 0.6),
+            2 => hop([100, 64, 0, 1], 2.9),
+            3 => hop([10, 20, 4, 1], 4.0),
+            4 => None,
+            5 => hop([10, 20, 9, 14], 21.7),
+            _ => Some((ip, ms(23.6), Echo::Target)),
+        }
+    }
+
     fn ask(&self, ip: Ipv4Addr, question: &Question, _: Duration) -> Vec<Clue> {
         self.wait(300);
         // Every device is asked this one.
         if *question == Question::Mdns { told(ip.octets()[3]) } else { vec![] }
+    }
+}
+
+/// A whole minute of pings, so that a picture need not wait for it.
+pub fn fill_minute(targets: &mut [Target]) {
+    let now = Instant::now();
+    for (i, target) in targets.iter_mut().enumerate() {
+        let (base, wave) = [(0.8, 0.6), (4.0, 6.0), (22.6, 2.6)][i % 3];
+        target.samples = (0..60u32)
+            .map(|n| {
+                let ms = base + wave * ((n * n * 7 + n * 13) % 11) as f32 / 10.0;
+                let ms = if i == 2 && n == 33 { 32.2 } else { ms };
+                let lost = i == 1 && [18, 19, 20, 43].contains(&n);
+                (now - Duration::from_secs(u64::from(59 - n)), (!lost).then_some(ms))
+            })
+            .collect();
     }
 }
 
@@ -183,7 +236,7 @@ pub fn from_env(folder: &Path) -> Option<Demo> {
     Some(Demo { elsewhere: kind == "elsewhere", quick: false })
 }
 
-fn fill(path: &Path) -> bsip_core::store::Result<()> {
+pub fn fill(path: &Path) -> bsip_core::store::Result<()> {
     let mut store = Store::open(path)?;
     let range = |include: &str, exclude: &str| Range {
         include: include.into(),
@@ -242,7 +295,8 @@ fn fill(path: &Path) -> bsip_core::store::Result<()> {
         (1..255).filter(|n| take(*n)).filter_map(host_at).collect()
     };
     let is_new = |n: u8| NEW.iter().any(|e| e.0 == n);
-    scan(&mut store, all(&|n| !is_new(n)), now() - 10 * day)?;
+    let old = |take: &dyn Fn(u8) -> bool| all(take).into_iter().map(earlier).collect::<Vec<_>>();
+    scan(&mut store, old(&|n| !is_new(n)), now() - 10 * day)?;
     let devices = store.devices(office)?;
     let id = |n: u8| devices.iter().find(|d| d.ip == ip(n)).map_or(0, |d| d.id);
     let approved = devices.iter().map(|d| d.id).filter(|d| *d != id(109)).collect::<Vec<_>>();
@@ -261,7 +315,7 @@ fn fill(path: &Path) -> bsip_core::store::Result<()> {
     )?;
     let only_store = Details { allowed_vlans: vec![20], ..Details::default() };
     store.save_details(id(142), &only_store)?;
-    scan(&mut store, all(&|n| n == 24 || n == 109 || is_online(n) && !is_new(n)), now() - 5 * day)?;
+    scan(&mut store, old(&|n| n == 24 || is_online(n) && !is_new(n)), now() - 5 * day)?;
     for f in store.open_findings(office)? {
         store.handle_finding(f.id, "đã rút nguồn, chờ thu hồi", now() - 5 * day)?;
     }

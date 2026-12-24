@@ -1,4 +1,5 @@
 use bsip_core::device::{Details, State};
+use bsip_core::diff::{compare, What};
 use bsip_core::findings::Kind;
 use bsip_core::identify::{Clue, Field};
 use bsip_core::mac::Mac;
@@ -423,4 +424,21 @@ fn a_file_of_the_first_version_is_brought_up_to_date() {
     let devices = dir.open().devices(1).unwrap();
     assert_eq!((devices[0].last_seen, devices[0].identified), (7, None));
     assert!(dir.0.join("bs-ip-scanner.v1.bak").exists());
+}
+
+#[test]
+fn two_scans_are_compared() {
+    let dir = Folder::new("compare");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    scan(&mut store, site, &[host(1, Some(1))], 100);
+    scan(&mut store, site, &[host(1, Some(1)), host(2, Some(2))], 200);
+    store.begin_scan(site, &[ip(1)], &[], 300).unwrap();
+    let list = store.scan_list(site).unwrap();
+    let short: Vec<_> = list.iter().map(|s| (s.started, s.status, s.online)).collect();
+    assert_eq!(short, [(200, Status::Complete, 2), (100, Status::Complete, 1)]);
+    let side = |n: usize| store.side(list[n].id).unwrap().unwrap();
+    let changes = compare(&side(1), &side(0));
+    assert_eq!((changes.len(), &changes[0].what, changes[0].ip), (1, &What::New, ip(2)));
+    assert_eq!(store.side(99).unwrap(), None);
 }

@@ -2,12 +2,13 @@
 
 use super::devices::{state, vlans};
 use super::{ip, mac, Result, Store};
+use crate::diff::Side;
 use crate::findings::{check, Before, Seen};
 use crate::identity::{Index, Match};
 use crate::probe::{Names, PingReply};
 use crate::scan::Host;
 use crate::target::{parse_ports, parse_targets, to_text};
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::Ipv4Addr;
 
@@ -42,6 +43,15 @@ pub struct Scan {
     pub ports: Vec<u16>,
 }
 
+/// A scan as a line in a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanLine {
+    pub id: i64,
+    pub started: i64,
+    pub status: Status,
+    pub online: usize,
+}
+
 /// The hosts of one scan, each with its device once the scan has ended.
 pub type Hosts = Vec<(Host, Option<i64>)>;
 
@@ -59,6 +69,22 @@ pub struct Summary {
     pub online: usize,
     pub new_devices: usize,
     pub new_findings: usize,
+}
+
+fn status(code: &str) -> Status {
+    let all = [Status::Running, Status::Complete, Status::Stopped];
+    all.into_iter().find(|s| s.code() == code).unwrap_or(Status::Interrupted)
+}
+
+fn read_scan(r: &Row) -> rusqlite::Result<Scan> {
+    Ok(Scan {
+        id: r.get("id")?,
+        started: r.get("started")?,
+        ended: r.get("ended")?,
+        status: status(&r.get::<_, String>("status")?),
+        targets: parse_targets(&r.get::<_, String>("targets")?, "").unwrap_or_default(),
+        ports: parse_ports(&r.get::<_, String>("ports")?).unwrap_or_default(),
+    })
 }
 
 fn text<T: ToString>(value: Option<T>) -> Option<String> {
@@ -230,19 +256,35 @@ impl Store {
     pub fn scans(&self, site: i64) -> Result<Vec<Scan>> {
         let sql = "SELECT * FROM scan WHERE site_id = ?1 ORDER BY started DESC, id DESC";
         let mut query = self.db.prepare_cached(sql)?;
-        let scans = query.query_map([site], |r| {
-            let code: String = r.get("status")?;
-            let all = [Status::Running, Status::Complete, Status::Stopped];
-            Ok(Scan {
+        let scans = query.query_map([site], read_scan)?;
+        Ok(scans.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The same scans without their addresses and ports, which take long to read.
+    pub fn scan_list(&self, site: i64) -> Result<Vec<ScanLine>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id, started, status,
+             (SELECT count(*) FROM scan_host h WHERE h.scan_id = scan.id) AS online
+             FROM scan WHERE site_id = ?1 AND status <> 'running'
+             ORDER BY started DESC, id DESC",
+        )?;
+        let lines = query.query_map([site], |r| {
+            Ok(ScanLine {
                 id: r.get("id")?,
                 started: r.get("started")?,
-                ended: r.get("ended")?,
-                status: all.into_iter().find(|s| s.code() == code).unwrap_or(Status::Interrupted),
-                targets: parse_targets(&r.get::<_, String>("targets")?, "").unwrap_or_default(),
-                ports: parse_ports(&r.get::<_, String>("ports")?).unwrap_or_default(),
+                status: status(&r.get::<_, String>("status")?),
+                online: r.get("online")?,
             })
         })?;
-        Ok(scans.collect::<rusqlite::Result<_>>()?)
+        Ok(lines.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One scan with everything it found. Nothing when it was deleted.
+    pub fn side(&self, scan: i64) -> Result<Option<Side>> {
+        let mut query = self.db.prepare_cached("SELECT * FROM scan WHERE id = ?1")?;
+        let Some(scan) = query.query_row([scan], read_scan).optional()? else { return Ok(None) };
+        let hosts = self.scan_hosts(scan.id)?;
+        Ok(Some(Side { scan, hosts }))
     }
 
     /// Hosts of a scan by IP.

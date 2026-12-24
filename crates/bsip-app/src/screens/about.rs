@@ -54,6 +54,39 @@ pub fn confidence_name(confidence: Confidence) -> &'static str {
     }
 }
 
+/// What usually answers at a port. Nobody has checked what really does.
+fn port_name(port: u16) -> Option<&'static str> {
+    Some(match port {
+        21 => "FTP",
+        22 => "SSH",
+        23 => "Telnet",
+        25 => tr("gửi mail (SMTP)", "mail (SMTP)"),
+        53 => "DNS",
+        80 | 8000 | 8080 => tr("trang web", "web page"),
+        443 | 8443 => tr("trang web (HTTPS)", "web page (HTTPS)"),
+        110 => tr("nhận mail (POP3)", "mail (POP3)"),
+        143 => tr("nhận mail (IMAP)", "mail (IMAP)"),
+        135 => "Windows RPC",
+        139 | 445 => tr("chia sẻ tệp (SMB)", "file sharing (SMB)"),
+        554 => tr("hình camera (RTSP)", "camera (RTSP)"),
+        631 => tr("in qua mạng (IPP)", "printing (IPP)"),
+        1433 => "SQL Server",
+        3306 => "MySQL",
+        3389 => "Remote Desktop",
+        5432 => "PostgreSQL",
+        5900 => "VNC",
+        9100 => tr("máy in", "printer"),
+        _ => return None,
+    })
+}
+
+pub fn port_text(port: u16) -> String {
+    match port_name(port) {
+        Some(name) => format!("{port}, {name}"),
+        None => port.to_string(),
+    }
+}
+
 fn two(first: &str, or: Option<&str>) -> String {
     match or {
         Some(or) => trf!("{} hoặc {}", "{} or {}", first, or),
