@@ -175,7 +175,8 @@ impl App {
                 self.toast(text, Tone::Bad);
             }
             News::Found { id, ip: Some(ip), name } => {
-                if tools.targets.iter().any(|t| t.id != id && t.ip == Some(ip)) {
+                let is_ping = tools.targets.iter().any(|t| t.id == id);
+                if is_ping && tools.targets.iter().any(|t| t.id != id && t.ip == Some(ip)) {
                     tools.targets.retain(|t| t.id != id);
                     self.toast(trf!("Đang đo {} rồi.", "{} is there already.", ip), Tone::Neutral);
                     return;
