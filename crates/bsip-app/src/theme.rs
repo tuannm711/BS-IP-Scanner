@@ -677,7 +677,8 @@ pub fn select_menu(ui: &mut Ui, id: &str, width: f32, shown: &str, add: impl FnO
     // The list has an edge of 9 points on each side. egui opens it upwards unless one more line
     // fits below; the buttons of the window, in the title bar, are painted above every list.
     let below = screen.bottom() - top - 2.0 * CONTROL_H - 42.0;
-    let room = if below < 300.0 { top - screen.top() - crate::titlebar::HEIGHT - 26.0 } else { below };
+    let above = top - screen.top() - crate::titlebar::HEIGHT - 26.0;
+    let room = if below < 300.0 { above } else { below };
     // The last line that can be seen is cut in half, which tells that more lines follow. The
     // first entry and the line below it take 55.
     let lines = ((room.max(200.0) - 55.0) / 36.0 - 0.5).floor() + 0.5;
