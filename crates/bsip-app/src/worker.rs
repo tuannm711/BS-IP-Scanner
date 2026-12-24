@@ -4,12 +4,14 @@
 use crate::i18n::now;
 use crate::network::{connections, Connection, Network};
 use crate::settings::Settings;
+use bsip_core::identify::{conclude, observed, Clue, Identity};
+use bsip_core::probe::Names;
 use bsip_core::device::{Details, Device, State};
 use bsip_core::mac::Mac;
-use bsip_core::scan::{self, Host, Phase, ScanEvent, ScanOptions, StopFlag};
+use bsip_core::scan::{self, Clues, Host, Phase, ScanEvent, ScanOptions, StopFlag};
 use bsip_core::site::Site;
 use bsip_core::store::{
-    HandledFinding, OpenFinding, Sighting, SiteNumbers, Status, Store, StoreError, Summary,
+    HandledFinding, Hosts, OpenFinding, Sighting, SiteNumbers, Status, Store, StoreError, Summary,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
@@ -23,6 +25,8 @@ const SHOW_EVERY: Duration = Duration::from_millis(100);
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 const DAY: i64 = 86_400;
+/// A device that told what it is gets the same questions again after this time.
+const IDENTIFY_EVERY: i64 = 7 * DAY;
 
 enum Cmd {
     Load(i64),
@@ -35,6 +39,9 @@ enum Cmd {
     Scan(i64, Box<ScanOptions>, StopFlag),
     SaveHosts(i64, Vec<Host>),
     Finish(Box<Finish>),
+    Identify(i64, Box<ScanOptions>, Vec<(i64, Host)>),
+    /// The hosts that were asked again, and what they said.
+    Told(i64, Vec<(i64, Host)>, Clues),
     Close,
 }
 
@@ -42,6 +49,7 @@ struct Finish {
     site: i64,
     scan: i64,
     hosts: Vec<Host>,
+    clues: Clues,
     end: End,
     seconds: f32,
 }
@@ -62,6 +70,7 @@ pub struct SiteData {
     pub picture: Vec<Sighting>,
     pub open: Vec<OpenFinding>,
     pub handled: Vec<HandledFinding>,
+    pub identities: HashMap<i64, Arc<Identity>>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +80,8 @@ pub struct Live {
     pub total: usize,
     /// Hosts that are new or changed since the last message.
     pub hosts: Vec<Host>,
+    /// What hosts turned out to be since the last message.
+    pub identities: Vec<(Ipv4Addr, Arc<Identity>)>,
 }
 
 #[derive(Debug)]
@@ -83,6 +94,8 @@ pub enum Msg {
     Connections(Result<Vec<Connection>, String>),
     Live(Live),
     Ended { site: i64, end: End, saved: Result<Summary, String>, seconds: f32 },
+    /// Devices were asked again: how many, and how many said something.
+    Identified { asked: usize, answered: usize },
     /// A Wake-on-LAN packet was sent, or why not.
     Woken(Result<(), String>),
     /// Something could not be read or saved.
@@ -183,6 +196,11 @@ impl Worker {
         stop
     }
 
+    /// Asks devices once more what they are; [`Msg::Identified`] tells when it is done.
+    pub fn identify(&self, site: i64, options: ScanOptions, hosts: Vec<(i64, Host)>) {
+        self.send(Cmd::Identify(site, Box::new(options), hosts));
+    }
+
     /// Asks a computer to start; [`Msg::Woken`] tells whether the packet left.
     pub fn wake(&self, mac: Mac) {
         let (network, out) = (self.network.clone(), self.out.clone());
@@ -266,7 +284,10 @@ impl Keeper {
                     store.set_setting(key, &value)?;
                 }
             }
-            Cmd::Scan(site, options, stop) => {
+            Cmd::Scan(site, mut options, stop) => {
+                if options.identify {
+                    options.known = known(store, site).unwrap_or_default();
+                }
                 // When the scan cannot be saved it still runs, and its result can be seen.
                 let begun = store.begin_scan(site, &options.targets, &options.ports, now());
                 self.error = begun.as_ref().err().map(|e| e.to_string());
@@ -289,7 +310,11 @@ impl Keeper {
                 };
                 let saved = store
                     .save_hosts(f.scan, &f.hosts)
-                    .and_then(|()| store.finish_scan(f.scan, status, now()));
+                    .and_then(|()| store.finish_scan(f.scan, status, now()))
+                    .and_then(|summary| {
+                        self.save_clues(store, f.site, store.scan_hosts(f.scan)?, &f.clues)?;
+                        Ok(summary)
+                    });
                 let saved = saved.map_err(|e| self.error.take().unwrap_or(e.to_string()));
                 if saved.is_ok() {
                     self.send_data(store, f.site)?;
@@ -298,8 +323,48 @@ impl Keeper {
                 let (site, end, seconds) = (f.site, f.end, f.seconds);
                 self.out.send(Msg::Ended { site, end, saved, seconds });
             }
+            Cmd::Identify(site, options, hosts) => {
+                let (tx, network) = (self.tx.clone(), self.network.clone());
+                std::thread::spawn(move || {
+                    let all: Vec<Host> = hosts.iter().map(|(_, host)| host.clone()).collect();
+                    let (events, _) = channel();
+                    let stop = StopFlag::default();
+                    let told = network.prober().map(|prober| {
+                        scan::identify(&options, &all, prober.as_ref(), &stop, &events)
+                    });
+                    let _ = tx.send(Cmd::Told(site, hosts, told.unwrap_or_default()));
+                });
+            }
+            Cmd::Told(site, hosts, clues) => {
+                let answered = clues.values().filter(|c| !c.is_empty()).count();
+                let asked = hosts.len();
+                let hosts = hosts.into_iter().map(|(device, host)| (host, Some(device)));
+                let saved = self.save_clues(store, site, hosts.collect(), &clues);
+                // The window waits for this message, also when saving failed.
+                self.out.send(Msg::Identified { asked, answered });
+                saved?;
+                self.send_data(store, site)?;
+            }
         }
         Ok(())
+    }
+
+    /// Saves what the devices of these hosts said, together with what the scan saw of them.
+    fn save_clues(
+        &self,
+        store: &mut Store,
+        site: i64,
+        hosts: Hosts,
+        clues: &Clues,
+    ) -> Result<(), StoreError> {
+        let gateway = gateway(store, site)?;
+        let mut devices: BTreeMap<i64, Vec<Clue>> = BTreeMap::new();
+        for (host, device) in hosts {
+            let all = devices.entry(device.unwrap_or_default()).or_default();
+            all.extend(observed(&host, gateway == Some(host.ip)));
+            all.extend(clues.get(&host.ip).into_iter().flatten().cloned());
+        }
+        store.save_clues(&devices.into_iter().collect::<Vec<_>>(), now())
     }
 
     fn send_sites(&self, store: &Store) -> Result<(), StoreError> {
@@ -308,15 +373,69 @@ impl Keeper {
     }
 
     fn send_data(&self, store: &Store, site: i64) -> Result<(), StoreError> {
+        let (devices, picture) = (store.devices(site)?, store.picture(site)?);
         self.out.send(Msg::Data(Box::new(SiteData {
             site,
-            devices: store.devices(site)?,
-            picture: store.picture(site)?,
+            identities: identities(store, site, &devices, &picture)?,
+            devices,
+            picture,
             open: store.open_findings(site)?,
             handled: store.handled_findings(site, 20)?,
         })));
         Ok(())
     }
+}
+
+fn gateway(store: &Store, site: i64) -> Result<Option<Ipv4Addr>, StoreError> {
+    Ok(store.sites()?.into_iter().find(|s| s.id == site).and_then(|s| s.gateway_ip))
+}
+
+/// Hosts that said lately what they are.
+fn known(store: &Store, site: i64) -> Result<Vec<Host>, StoreError> {
+    let since = now() - IDENTIFY_EVERY;
+    let devices = store.devices(site)?;
+    let fresh = devices.iter().filter(|d| d.identified.is_some_and(|time| time >= since));
+    let fresh: BTreeSet<i64> = fresh.map(|d| d.id).collect();
+    let picture = store.picture(site)?.into_iter();
+    Ok(picture.filter(|s| s.device.is_some_and(|d| fresh.contains(&d))).map(|s| s.host).collect())
+}
+
+/// Weighs what every device said, and what was seen of it last.
+fn identities(
+    store: &Store,
+    site: i64,
+    devices: &[Device],
+    picture: &[Sighting],
+) -> Result<HashMap<i64, Arc<Identity>>, StoreError> {
+    let gateway = gateway(store, site)?;
+    let mut saved = store.clues(site)?;
+    let mut seen: HashMap<i64, Vec<Clue>> = HashMap::new();
+    for s in picture {
+        let clues = observed(&s.host, gateway == Some(s.host.ip));
+        seen.entry(s.device.unwrap_or_default()).or_default().extend(clues);
+    }
+    let identity = |d: &Device| {
+        let mut clues = saved.remove(&d.id).unwrap_or_default();
+        if let Some(seen) = seen.remove(&d.id) {
+            clues.retain(|c| !c.field.is_observed());
+            clues.extend(seen);
+        } else if clues.is_empty() {
+            // Seen before this was saved: at least its address and its name are known.
+            let names = Names { dns: d.network_name.clone(), ..Names::default() };
+            let host = Host {
+                ip: d.ip,
+                mac: d.mac,
+                arp: false,
+                ping: None,
+                tcp: None,
+                open_ports: vec![],
+                names,
+            };
+            clues = observed(&host, gateway == Some(d.ip));
+        }
+        (d.id, Arc::new(conclude(&clues)))
+    };
+    Ok(devices.iter().map(identity).collect())
 }
 
 /// True when an adapter that the scan uses is no longer there.
@@ -335,22 +454,23 @@ fn run_scan(
     out: &Out,
 ) -> Finish {
     let start = Instant::now();
-    let finish = |hosts, end| {
-        Finish { site, scan, hosts, end, seconds: start.elapsed().as_secs_f32() }
+    let finish = |hosts, clues, end| {
+        Finish { site, scan, hosts, clues, end, seconds: start.elapsed().as_secs_f32() }
     };
     let adapters = network.adapters().unwrap_or_default();
     let first = options.targets.first().copied().unwrap_or(Ipv4Addr::UNSPECIFIED);
     let near = adapters.iter().find(|a| a.contains(first));
     let used = near.or_else(|| adapters.iter().find(|a| a.gateway.is_some()));
     let (Some(used), Ok(prober)) = (used, network.prober()) else {
-        return finish(vec![], End::NetworkLost);
+        return finish(vec![], Clues::new(), End::NetworkLost);
     };
     options.gateway = used.gateway;
     let used = [used.ip];
 
     let mut hosts: BTreeMap<Ipv4Addr, Host> = BTreeMap::new();
     let total = options.targets.len();
-    let mut live = Live { phase: Phase::Discovery, done: 0, total, hosts: vec![] };
+    let phase = Phase::Discovery;
+    let mut live = Live { phase, done: 0, total, hosts: vec![], identities: vec![] };
     let (mut to_show, mut to_save) = (BTreeSet::new(), BTreeSet::new());
     let (mut shown, mut saved, mut looked) = (start, start, start);
     let mut lost = false;
@@ -387,6 +507,14 @@ fn run_scan(
                     h.names = names;
                     ip
                 }),
+                Some(ScanEvent::Identified(ip, told)) => {
+                    if let Some(host) = hosts.get(&ip) {
+                        let mut clues = observed(host, options.gateway == Some(ip));
+                        clues.extend(told);
+                        live.identities.push((ip, Arc::new(conclude(&clues))));
+                    }
+                    None
+                }
                 None => None,
             };
             if let Some(ip) = changed {
@@ -398,7 +526,9 @@ fn run_scan(
             };
             if shown.elapsed() >= SHOW_EVERY {
                 shown = Instant::now();
-                out.send(Msg::Live(Live { hosts: pick(&mut to_show), ..live.clone() }));
+                let identities = std::mem::take(&mut live.identities);
+                let hosts = pick(&mut to_show);
+                out.send(Msg::Live(Live { hosts, identities, ..live.clone() }));
             }
             if saved.elapsed() >= SAVE_EVERY && !to_save.is_empty() {
                 saved = Instant::now();
@@ -414,33 +544,41 @@ fn run_scan(
         }
         runner.join()
     });
-    let Ok(report) = report else { return finish(hosts.into_values().collect(), End::Stopped) };
+    // The rest is shown too: it stays on the screen when it cannot be saved.
+    live.hosts = to_show.iter().map(|ip| hosts[ip].clone()).collect();
+    out.send(Msg::Live(live));
+    let Ok(report) = report else {
+        return finish(hosts.into_values().collect(), Clues::new(), End::Stopped);
+    };
     // A cable that was pulled out at the very end must not make devices look offline.
     let end = match report.stopped {
         _ if lost || is_lost(&used, network) => End::NetworkLost,
         true => End::Stopped,
         false => End::Complete,
     };
-    finish(report.hosts, end)
+    finish(report.hosts, report.clues, end)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bsip_core::identify::{Field, Kind, Question};
     use bsip_core::net::Adapter;
-    use bsip_core::probe::{Names, PingReply, Prober};
+    use bsip_core::probe::{PingReply, Prober};
     use bsip_core::site::Range;
     use bsip_core::target::parse_targets;
     use std::io;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// `.1` is the gateway; `.1` to `.5` are online.
     #[derive(Default)]
     struct Fake {
         unplugged: AtomicBool,
         slow: bool,
+        asked: Arc<AtomicUsize>,
     }
-    struct FakeProber(Duration);
+    /// Waits so long for an answer, and counts the questions.
+    struct FakeProber(Duration, Arc<AtomicUsize>);
 
     fn ip(n: u8) -> Ipv4Addr {
         Ipv4Addr::new(10, 0, 0, n)
@@ -464,6 +602,12 @@ mod tests {
         fn names(&self, ip: Ipv4Addr, _: Duration) -> Names {
             Names { dns: Some(format!("pc-{}", ip.octets()[3])), ..Names::default() }
         }
+        /// The third host says nothing.
+        fn ask(&self, ip: Ipv4Addr, question: &Question, _: Duration) -> Vec<Clue> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            let is_web = matches!(question, Question::Web { .. }) && ip.octets()[3] != 3;
+            is_web.then(|| Clue::new(Field::WebTitle, "TL-WA1201")).flatten().into_iter().collect()
+        }
     }
 
     impl Network for Fake {
@@ -482,7 +626,7 @@ mod tests {
         }
         fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {
             let wait = if self.slow { 40 } else { 0 };
-            Ok(Box::new(FakeProber(Duration::from_millis(wait))))
+            Ok(Box::new(FakeProber(Duration::from_millis(wait), self.asked.clone())))
         }
     }
 
@@ -564,6 +708,46 @@ mod tests {
         let data = t.data();
         assert!(data.open.is_empty() && data.handled.len() == 5);
         assert!(data.devices.iter().all(|d| d.state == State::Approved));
+    }
+
+    #[test]
+    fn devices_are_identified_once_and_again_when_asked() {
+        let t = Test::new("identify", false);
+        let site = t.site();
+        let asked = || t.fake.asked.swap(0, Ordering::Relaxed);
+        t.worker().scan(site, options(&[80]));
+        let mut live = BTreeMap::new();
+        let data = t.wait(|m| match m {
+            Msg::Live(l) => {
+                live.extend(l.identities);
+                None
+            }
+            Msg::Data(d) => Some(*d),
+            _ => None,
+        });
+        t.end();
+        let kind = |identity: &Identity| identity.kind.as_ref().map(|k| k.value);
+        let of = |data: &SiteData, n: usize| kind(&data.identities[&data.devices[n].id]);
+        assert_eq!(live.len(), 5);
+        assert_eq!(of(&data, 0), Some(Kind::AccessPoint));
+        assert_eq!(kind(&live[&ip(1)]), Some(Kind::AccessPoint));
+        assert_ne!(of(&data, 2), Some(Kind::AccessPoint));
+        assert_eq!(asked(), 10);
+
+        // The next scan asks only the one that said nothing, and forgets nobody.
+        t.worker().scan(site, options(&[80]));
+        let data = t.data();
+        t.end();
+        assert_eq!((asked(), of(&data, 0)), (2, Some(Kind::AccessPoint)));
+
+        let hosts = data.picture[1..3].iter().map(|s| (s.device.unwrap(), s.host.clone()));
+        t.worker().identify(site, options(&[]), hosts.collect());
+        let count = t.wait(|m| match m {
+            Msg::Identified { asked, answered } => Some((asked, answered)),
+            _ => None,
+        });
+        assert_eq!((count, asked()), ((2, 1), 4));
+        assert_eq!(of(&t.data(), 1), Some(Kind::AccessPoint));
     }
 
     #[test]

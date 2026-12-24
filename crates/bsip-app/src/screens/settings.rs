@@ -71,6 +71,13 @@ impl App {
         });
         group(ui, tr("Khi quét", "Scanning"), |ui| {
             let about = tr(
+                "Hỏi loại, hãng, model và hệ điều hành sau khi tìm thấy thiết bị.",
+                "Asks for type, maker, model and system once a device is found.",
+            );
+            setting(ui, tr("Tự nhận diện thiết bị", "Identify devices"), about, |ui| {
+                theme::toggle(ui, &mut s.identify);
+            });
+            let about = tr(
                 "Chậm hơn, dành cho thiết bị cũ hoặc dễ treo.",
                 "Slower, for old or fragile equipment.",
             );

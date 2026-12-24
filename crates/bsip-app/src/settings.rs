@@ -25,6 +25,8 @@ pub struct Settings {
     pub theme: Theme,
     pub gentle: bool,
     pub tcp_fallback: bool,
+    /// Ask devices what they are.
+    pub identify: bool,
     pub ports: Ports,
     pub custom_ports: String,
     pub discovery_workers: u32,
@@ -44,6 +46,7 @@ impl Default for Settings {
             theme: Theme::Light,
             gentle: false,
             tcp_fallback: false,
+            identify: true,
             ports: Ports::Common,
             custom_ports: String::new(),
             discovery_workers: 256,
@@ -84,6 +87,7 @@ impl Settings {
         flag("english", &mut s.english);
         flag("gentle", &mut s.gentle);
         flag("tcp_fallback", &mut s.tcp_fallback);
+        flag("identify", &mut s.identify);
         flag("delete_old_scans", &mut s.delete_old_scans);
         let number = |key: &str, min: u32, max: u32, target: &mut u32| {
             if let Some(n) = read(key).and_then(|text| text.parse::<u32>().ok()) {
@@ -109,6 +113,7 @@ impl Settings {
             ("theme", code(&THEMES, self.theme)),
             ("gentle", flag(self.gentle)),
             ("tcp_fallback", flag(self.tcp_fallback)),
+            ("identify", flag(self.identify)),
             ("ports", code(&PORTS, self.ports)),
             ("custom_ports", self.custom_ports.clone()),
             ("discovery_workers", self.discovery_workers.to_string()),
@@ -136,6 +141,7 @@ impl Settings {
         o.per_host = self.per_host as usize;
         o.tcp_timeout = Duration::from_millis(self.tcp_timeout_ms.into());
         o.tcp_fallback = self.tcp_fallback;
+        o.identify = self.identify;
         if self.gentle {
             o = o.gentle();
         }
@@ -155,6 +161,7 @@ mod tests {
             theme: Theme::System,
             gentle: true,
             tcp_fallback: true,
+            identify: false,
             ports: Ports::Custom,
             custom_ports: "22, 80".into(),
             discovery_workers: 10,

@@ -1,5 +1,6 @@
 //! One file per screen. Each adds its part to [`crate::app::App`].
 
+pub mod about;
 pub mod changes;
 pub mod devices;
 pub mod dialogs;
@@ -13,7 +14,6 @@ use crate::i18n::tr;
 use crate::model::Row;
 use crate::icons::Icon;
 use crate::theme::{self, pal};
-use bsip_core::oui;
 use bsip_core::site::Site;
 use eframe::egui::{vec2, Color32, Rect, Sense, Ui};
 
@@ -74,17 +74,6 @@ fn name_of(row: &Row) -> (&str, Color32) {
     match &row.name {
         Some(name) => (name, pal().text),
         None => (tr("Chưa có tên", "No name"), pal().text2),
-    }
-}
-
-/// The maker of the network card. The gateway may use such an address without being a phone.
-fn vendor_of(row: &Row, site: Option<&Site>) -> String {
-    let is_gateway = site.is_some_and(|s| s.gateway_ip == Some(row.ip));
-    let Some(mac) = row.mac else { return tr("Không có MAC", "No MAC address").into() };
-    match oui::vendor(mac) {
-        Some(vendor) => vendor.into(),
-        None if mac.is_randomised() && !is_gateway => tr("MAC ngẫu nhiên", "Random MAC").into(),
-        None => tr("Chưa rõ hãng", "Maker not known").into(),
     }
 }
 

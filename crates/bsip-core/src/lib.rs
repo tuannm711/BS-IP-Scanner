@@ -3,6 +3,7 @@
 pub mod device;
 pub mod dns;
 pub mod findings;
+pub mod identify;
 pub mod identity;
 pub mod mac;
 pub mod net;

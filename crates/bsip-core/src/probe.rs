@@ -1,5 +1,6 @@
 //! What the scanner can ask a host. The real answers come from `win`, test answers from fakes.
 
+use crate::identify::{Clue, Question, Told};
 use crate::mac::Mac;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -36,4 +37,12 @@ pub trait Prober: Sync {
     /// True when the port accepts a connection. Sends no data.
     fn connects(&self, ip: Ipv4Addr, port: u16, timeout: Duration) -> bool;
     fn names(&self, ip: Ipv4Addr, timeout: Duration) -> Names;
+    /// Asks everybody in the subnets of `hosts` once. Answers of others are left out.
+    fn ask_all(&self, _hosts: &[Ipv4Addr], _timeout: Duration) -> Told {
+        vec![]
+    }
+    /// Asks one host. Only reads, never logs in.
+    fn ask(&self, _ip: Ipv4Addr, _question: &Question, _timeout: Duration) -> Vec<Clue> {
+        vec![]
+    }
 }

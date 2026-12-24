@@ -1,6 +1,7 @@
 //! The Scan screen: address map, table that fills while the scan runs, details.
 
-use super::{empty, line, menu, name_of, no_match, split, vendor_of, vlan_text};
+use super::about::{self, confidence_name, kind_icon, kind_text, maker_and_model, vendor_text};
+use super::{empty, line, menu, name_of, no_match, split, vlan_text};
 use crate::app::{App, Dialog, Screen};
 use crate::i18n::{clock, now, tr, when};
 use crate::model::{self, Cell, Row};
@@ -10,6 +11,7 @@ use crate::network::presence;
 use crate::worker::End;
 use crate::{icons, open, trf};
 use bsip_core::device::State;
+use bsip_core::identify::Kind as IdKind;
 use bsip_core::scan::Phase;
 use bsip_core::site::{Presence, Range, Site};
 use bsip_core::target::{parse_ports, parse_targets, TargetError};
@@ -240,14 +242,23 @@ impl App {
                 }
                 Phase::Discovery => (
                     trf!("Đang tìm thiết bị, {} trên {}", "Finding devices, {} of {}", done, total),
-                    share * 0.5,
+                    share * 0.45,
                 ),
                 Phase::Ports => (
                     trf!("Đang kiểm tra cổng, {} trên {}", "Checking ports, {} of {}", done, total),
-                    0.5 + share * 0.3,
+                    0.45 + share * 0.25,
                 ),
                 Phase::Names => (
                     trf!("Đang hỏi tên, {} trên {}", "Asking for names, {} of {}", done, total),
+                    0.7 + share * 0.1,
+                ),
+                Phase::Identify => (
+                    trf!(
+                        "Đang nhận diện thiết bị, {} trên {}",
+                        "Identifying devices, {} of {}",
+                        done,
+                        total
+                    ),
                     0.8 + share * 0.2,
                 ),
             };
@@ -611,7 +622,7 @@ impl App {
             column(tr("Tên", "Name"), 110.0, 1.2),
         ];
         if wide {
-            columns.push(column(tr("Loại", "Type"), 92.0, 0.4));
+            columns.push(column(tr("Loại", "Type"), 146.0, 0.2));
         }
         columns.push(column(tr("Hãng, model", "Maker, model"), 100.0, 1.0));
         columns.push(column(tr("Trạng thái", "State"), 138.0, 0.0));
@@ -633,9 +644,11 @@ impl App {
             let (name, color) = name_of(row);
             ui.text(1, name, theme::semi(13.0), color);
             if wide {
-                ui.icon_text(2, icons::UNKNOWN, tr("Chưa rõ", "Not known"), p.text2);
+                let kind = row.identity.kind.as_ref();
+                let icon = kind_icon(kind.map(|k| k.value));
+                ui.kind(2, icon, &kind_text(&row.identity), kind.map(|k| k.confidence));
             }
-            ui.text(last - 1, &vendor_of(row, site), theme::regular(13.0), p.text2);
+            ui.text(last - 1, &maker_and_model(row, site), theme::regular(13.0), p.text2);
             let (label, tone) = theme::state_badge(row.state);
             ui.badge(last, label, tone);
         };
@@ -738,7 +751,8 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     let width = ui.available_width();
     let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
     let tile = Rect::from_min_size(head.min, vec2(44.0, 44.0));
-    theme::icon_tile(ui.painter(), tile, icons::UNKNOWN, tone.colors());
+    let kind = row.identity.kind.as_ref();
+    theme::icon_tile(ui.painter(), tile, kind_icon(kind.map(|k| k.value)), tone.colors());
     let at = tile.right_center() + vec2(12.0, -10.0);
     theme::text(ui.painter(), at, width - 58.0, name_of(row).0, theme::semi(16.0), p.text);
     let at = at + vec2(0.0, 21.0);
@@ -755,7 +769,25 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     });
     ui.add_space(4.0);
     ui.spacing_mut().item_spacing.y = 0.0;
-    theme::fact(ui, tr("Hãng", "Maker"), &vendor_of(row, site), false);
+    let words = kind.map_or("", |k| confidence_name(k.confidence));
+    let room = if kind.is_some() { theme::sureness_width(ui, words) + 12.0 } else { 0.0 };
+    let text = kind_text(&row.identity);
+    let at = theme::fact_with(ui, tr("Loại", "Type"), &text, false, room);
+    if let Some(kind) = kind {
+        theme::sureness(ui, at, kind.confidence, words);
+    }
+    theme::fact(ui, tr("Hãng", "Maker"), &vendor_text(row, site), false);
+    if let Some(model) = &row.identity.model {
+        theme::fact(ui, "Model", &about::found_text(model), false);
+    }
+    if let Some(system) = &row.identity.system {
+        theme::fact(ui, tr("Hệ điều hành", "System"), &about::system_text(system), false);
+    }
+    for (name, value) in [("Serial", &row.identity.serial), ("Firmware", &row.identity.firmware)] {
+        if let Some(value) = value {
+            theme::fact(ui, name, &value.value, true);
+        }
+    }
     if let Some(mac) = row.mac {
         theme::fact(ui, "MAC", &mac.to_string(), true);
     }
@@ -793,8 +825,31 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     }
     theme::fact(ui, tr("Thấy lần đầu", "First seen"), &when(row.first_seen, now), false);
 
+    let why = about::why(row);
+    if !why.is_empty() {
+        ui.add_space(8.0);
+        let frame = Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(10));
+        frame.inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let title = tr("Vì sao nhận ra", "Why the app thinks so");
+            theme::label(ui, title, theme::semi(12.5), p.text);
+            ui.add_space(3.0);
+            theme::label(ui, &why, theme::regular(12.5), p.text2);
+        });
+    }
+
     let is_gateway = site.is_some_and(|s| s.gateway_ip == Some(row.ip));
+    let opens_network =
+        kind.is_some_and(|k| matches!(k.value, IdKind::AccessPoint | IdKind::Router));
     let hint = match row.mac {
+        _ if opens_network && row.state == State::Unknown && !is_gateway => Some((
+            Tone::Warning,
+            tr(
+                "Một bộ phát Wi-Fi lạ có thể mở đường vào mạng nội bộ. Hãy hỏi người lắp đặt.",
+                "An unknown router or access point can open a way into the network. Ask who \
+                 installed it.",
+            ),
+        )),
         None => Some((
             Tone::Neutral,
             tr(
@@ -825,7 +880,10 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     };
     if let Some((tone, text)) = hint {
         ui.add_space(10.0);
-        let icon = (row.mac.is_none()).then_some(icons::UNKNOWN);
+        let icon = match tone {
+            Tone::Warning => Some(icons::WARNING),
+            _ => row.mac.is_none().then_some(icons::UNKNOWN),
+        };
         hint_box(ui, tone, icon, text);
     }
 }

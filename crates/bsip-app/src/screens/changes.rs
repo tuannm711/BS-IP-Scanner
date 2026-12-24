@@ -8,6 +8,9 @@ use crate::theme::{self, pal, Kind as Look, Tone};
 use crate::{icons, trf};
 use bsip_core::device::Device;
 use bsip_core::findings::{Finding, Kind, Severity};
+use super::about::{found_text, kind_text};
+use crate::model::Row;
+use bsip_core::identify::short_vendor;
 use bsip_core::oui;
 use bsip_core::site::Site;
 use eframe::egui::{pos2, vec2, CornerRadius, Rect, Sense, Stroke, Ui};
@@ -33,35 +36,60 @@ fn tone_of(kind: Kind) -> Tone {
 }
 
 /// The headline and one sentence that explains it.
-pub fn describe(f: &Finding, devices: &[Device], site: Option<&Site>) -> (String, String) {
+pub fn describe(
+    f: &Finding,
+    devices: &[Device],
+    site: Option<&Site>,
+    row: Option<&Row>,
+) -> (String, String) {
     let device = devices.iter().find(|d| d.id == f.device);
     let ip = f.ip.to_string();
     let name = device.and_then(|d| d.name()).unwrap_or(&ip).to_string();
     let mac = device.and_then(|d| d.mac);
     let mac_text = mac.map(|m| m.to_string()).unwrap_or_default();
-    let vendor = mac.and_then(oui::vendor);
     match f.kind {
         Kind::NewDevice => {
             let title = match name == ip {
                 true => trf!("Thiết bị lạ: {}", "New device: {}", ip),
                 false => trf!("Thiết bị lạ: {} tại {}", "New device: {} at {}", name, ip),
             };
-            let text = match vendor {
-                Some(v) => trf!(
+            let kind = row.filter(|r| r.identity.kind.is_some()).map(|r| kind_text(&r.identity));
+            let vendor = match row.and_then(|r| r.identity.vendor.as_ref()) {
+                Some(vendor) => Some(found_text(vendor)),
+                None => mac.and_then(oui::vendor).map(short_vendor),
+            };
+            let mut text = match (kind, vendor) {
+                (Some(kind), Some(vendor)) => trf!(
+                    "{} của {}, chưa từng thấy ở địa điểm này.",
+                    "{} made by {}, never seen at this site before.",
+                    kind,
+                    vendor
+                ),
+                (None, Some(vendor)) => trf!(
                     "Hãng {}, chưa từng thấy ở địa điểm này.",
                     "Made by {}, never seen at this site before.",
-                    v
+                    vendor
                 ),
-                None if mac.is_some_and(|m| m.is_randomised()) => tr(
+                _ if mac.is_some_and(|m| m.is_randomised()) => tr(
                     "Có thể là điện thoại. Máy dùng MAC ngẫu nhiên nên có thể hiện lại như \
                      thiết bị mới.",
                     "Probably a phone. Its MAC address is random, so it may appear as new again.",
                 )
                 .into(),
-                None => {
+                (Some(kind), None) => trf!(
+                    "{}, chưa từng thấy ở địa điểm này.",
+                    "{}, never seen at this site before.",
+                    kind
+                ),
+                (None, None) => {
                     tr("Chưa từng thấy ở địa điểm này.", "Never seen at this site before.").into()
                 }
             };
+            let ports = row.map_or(&[][..], |r| r.ports());
+            if !ports.is_empty() {
+                let ports: Vec<_> = ports.iter().map(u16::to_string).collect();
+                text += &trf!(" Cổng mở: {}.", " Open ports: {}.", ports.join(", "));
+            }
             (title, text)
         }
         Kind::NotAllowed => (
@@ -186,9 +214,14 @@ impl App {
         }
     }
 
+    fn describe(&self, f: &Finding) -> (String, String) {
+        let row = self.rows.iter().find(|r| r.device == Some(f.device));
+        describe(f, &self.data.devices, self.site(), row)
+    }
+
     fn open_row(&self, ui: &mut Ui, i: usize, action: &mut Option<Action>) {
         let f = &self.data.open[i];
-        let texts = describe(&f.finding, &self.data.devices, self.site());
+        let texts = self.describe(&f.finding);
         let title = texts.0.clone();
         let time = when(f.created, now());
         let rect = finding_row(ui, &f.finding, texts, &time, 236.0);
@@ -206,7 +239,7 @@ impl App {
 
     fn handled_row(&self, ui: &mut Ui, i: usize) {
         let f = &self.data.handled[i];
-        let (title, text) = describe(&f.finding, &self.data.devices, self.site());
+        let (title, text) = self.describe(&f.finding);
         let text = match f.note.as_str() {
             "" => text,
             note => trf!("Ghi chú: {}", "Note: {}", note),
@@ -287,14 +320,15 @@ mod tests {
             details: Details { allowed_vlans: vec![20], ..Details::default() },
             first_seen: 0,
             last_seen: 0,
+            identified: None,
         };
         for kind in Kind::ALL {
             let f = Finding { kind, device: 1, ip: device.ip, detail: "1".into() };
-            let (title, text) = describe(&f, std::slice::from_ref(&device), None);
+            let (title, text) = describe(&f, std::slice::from_ref(&device), None, None);
             assert!(title.contains("PC-KHO") || title.contains("192.168.1.7"), "{title}");
             assert!(text.len() > 10, "{text}");
             // A device that was deleted must not break the list.
-            describe(&f, &[], None);
+            describe(&f, &[], None, None);
         }
     }
 }

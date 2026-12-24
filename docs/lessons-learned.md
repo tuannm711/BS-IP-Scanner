@@ -83,6 +83,21 @@
 - **Fix:** both show the open ones.
 - **Lesson:** when a number appears twice on the screen, take it from one place.
 
+## L-13: Windows names a build that is not its own
+
+- **Problem:** over SMB this computer, build 26300, called itself 26100. Versions of Windows that share
+  their network code also share this number.
+- **Fix:** the rules name every version that fits, such as "Windows 11 22H2 or 23H2".
+- **Lesson:** say only what the answer proves, and compare with a computer whose version is known.
+
+## L-14: the end of a quick scan was not shown
+
+- **Problem:** results were sent to the window at most every so often, and what was left at the end only
+  came from the data file. When saving failed, the last results were missing. A test with a quick made-up
+  network found it.
+- **Fix:** the rest is sent when the scan ends.
+- **Lesson:** whoever collects before sending must also send at the end.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
