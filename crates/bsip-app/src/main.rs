@@ -18,6 +18,7 @@ mod print;
 mod run;
 mod save;
 mod screens;
+mod service;
 mod settings;
 mod sheet;
 #[cfg(debug_assertions)]

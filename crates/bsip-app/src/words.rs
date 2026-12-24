@@ -218,25 +218,31 @@ impl Fact {
             let long = how_long(to - from);
             trf!("Mất {}, từ {}.", "Gone for {}, from {}.", long, from_to(from, to, now))
         };
-        let capital = |text: String| {
+        // A name stays as it is written; only our own words get a capital letter.
+        let capital = |text: String, who: &[Who]| {
+            let named = who.iter().any(|w| if far { w.far.is_some() } else { w.near.is_some() });
             let mut letters = text.chars();
-            letters.next().map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
+            match letters.next() {
+                Some(c) if !named => c.to_uppercase().chain(letters).collect(),
+                _ => text,
+            }
         };
         match self {
             Fact::Lost { who, since: time } if who.len() >= 3 => (
                 trf!("{} thiết bị mất kết nối cùng lúc", "{} devices lost at once", who.len()),
-                format!("{}. {}", capital(list(who)), since(*time)),
+                format!("{}. {}", capital(list(who), who), since(*time)),
             ),
             Fact::Lost { who, since: time } => (
-                capital(trf!("{} mất kết nối", "{} is not answering", list(who))),
+                capital(trf!("{} mất kết nối", "{} is not answering", list(who)), who),
                 since(*time),
             ),
             Fact::Back { who, since, until } if who.len() >= 3 => (
                 trf!("{} thiết bị đã có lại", "{} devices are back", who.len()),
-                format!("{}. {}", capital(list(who)), gone(*since, *until)),
+                format!("{}. {}", capital(list(who), who), gone(*since, *until)),
             ),
             Fact::Back { who, since, until } => {
-                (capital(trf!("{} đã có lại", "{} is back", list(who))), gone(*since, *until))
+                let title = trf!("{} đã có lại", "{} is back", list(who));
+                (capital(title, who), gone(*since, *until))
             }
             Fact::GatewayLost { since: time, others, internet } => {
                 let mut text = since(*time);
@@ -272,28 +278,28 @@ impl Fact {
             Fact::New(who) => match who.as_slice() {
                 [_] => (
                     tr("Có thiết bị lạ", "An unknown device").into(),
-                    format!("{}.", capital(list(who))),
+                    format!("{}.", capital(list(who), who)),
                 ),
                 _ => (
                     trf!("{} thiết bị lạ", "{} unknown devices", who.len()),
-                    format!("{}.", capital(list(who))),
+                    format!("{}.", capital(list(who), who)),
                 ),
             },
             Fact::NotAllowed(who) => (
                 tr("Thiết bị không được phép đang bật", "A device that is not allowed is online")
                     .into(),
-                format!("{}.", capital(list(who))),
+                format!("{}.", capital(list(who), who)),
             ),
             Fact::FixedIpTaken(who) => (
                 tr("IP cố định bị thiết bị khác dùng", "Another device uses a fixed IP").into(),
-                format!("{}.", capital(list(who))),
+                format!("{}.", capital(list(who), who)),
             ),
             Fact::WrongVlan(who) => (
                 tr("Thiết bị ở sai VLAN", "A device is in the wrong VLAN").into(),
-                format!("{}.", capital(list(who))),
+                format!("{}.", capital(list(who), who)),
             ),
             Fact::Slow { who, since } => (
-                capital(trf!("{} phản hồi chậm", "{} answers slowly", list(who))),
+                capital(trf!("{} phản hồi chậm", "{} answers slowly", list(who)), who),
                 trf!("Từ {}.", "Since {}.", moment(*since, now)),
             ),
             Fact::Quiet { night, near, far: other } => {

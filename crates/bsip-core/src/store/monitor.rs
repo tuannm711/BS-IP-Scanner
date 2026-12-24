@@ -80,17 +80,20 @@ pub enum State {
     NoNetwork,
     /// The gateway here is not the one of a site that is monitored.
     Elsewhere,
+    /// The gateway does not answer, so nobody knows which network this is.
+    Unclear,
     /// Nothing is turned on.
     Idle,
 }
 
 impl State {
-    const ALL: [State; 6] = [
+    const ALL: [State; 7] = [
         State::Stopped,
         State::Running,
         State::Paused,
         State::NoNetwork,
         State::Elsewhere,
+        State::Unclear,
         State::Idle,
     ];
 
@@ -101,6 +104,7 @@ impl State {
             State::Paused => "paused",
             State::NoNetwork => "no_network",
             State::Elsewhere => "elsewhere",
+            State::Unclear => "unclear",
             State::Idle => "idle",
         }
     }
@@ -715,6 +719,14 @@ impl Store {
             params![mine, now, CLAIM],
         )?;
         Ok(changed > 0)
+    }
+
+    /// The scan of this program that runs at the site.
+    pub fn running_scan(&self, site: i64) -> Result<Option<i64>> {
+        let sql = "SELECT max(id) FROM scan
+                   WHERE site_id = ?1 AND by_service = ?2 AND status = 'running'";
+        let mine = self.owner == Owner::Service;
+        Ok(self.db.query_row(sql, params![site, mine], |r| r.get(0))?)
     }
 
     pub fn release_scan(&self) -> Result<()> {
