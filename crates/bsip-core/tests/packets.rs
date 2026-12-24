@@ -1,6 +1,6 @@
-use sis_core::dns::{ptr_answer, ptr_query};
-use sis_core::netbios::{status_answer, status_query};
-use sis_core::text::clean;
+use bsip_core::dns::{ptr_answer, ptr_query};
+use bsip_core::netbios::{status_answer, status_query};
+use bsip_core::text::clean;
 use std::net::Ipv4Addr;
 
 const IP: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 50);

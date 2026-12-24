@@ -1,5 +1,5 @@
-use sis_core::mac::Mac;
-use sis_core::oui::{vendor, Table};
+use bsip_core::mac::Mac;
+use bsip_core::oui::{vendor, Table};
 
 fn mac(text: &str) -> Mac {
     text.parse().unwrap()

@@ -57,14 +57,14 @@ too old.
 
 ```
 crates/
-  sis-core/   engine, no UI: targets, probes, scan, identity, findings, diff, store, export
-  sis-app/    egui app: screens, theme, background jobs
+  bsip-core/   engine, no UI: targets, probes, scan, identity, findings, diff, store, export
+  bsip-app/    egui app: screens, theme, background jobs
 ```
 
-Phase 2 adds `sis-service`, which uses the same `sis-core`. When the service is on, the app will talk
+Phase 2 adds `bsip-service`, which uses the same `bsip-core`. When the service is on, the app will talk
 to it instead of scanning itself, so two engines never scan at once.
 
-| `sis-core` module | Does | Depends on |
+| `bsip-core` module | Does | Depends on |
 |---|---|---|
 | `target` | Parses `192.168.1.0/24`, `10.0.0.5-90`, single addresses, lists and exclusions | nothing |
 | `net` | Adapters, gateway, on-link check | Windows API |
@@ -307,7 +307,7 @@ State is always shown by colour **and** text.
 
 ## 12. Data
 
-- `%LOCALAPPDATA%\BS IP Scanner\bs-ip-scanner.db`, WAL mode. `SIS_DATA_DIR` overrides the folder for tests.
+- `%LOCALAPPDATA%\BS IP Scanner\bs-ip-scanner.db`, WAL mode. `BSIP_DATA_DIR` overrides the folder for tests.
 - Tables: `site`, `site_range`, `vlan`, `device`, `device_address`, `device_fact`, `scan`, `scan_host`, `scan_port`,
   `finding`, `setting`.
 - `PRAGMA user_version` holds the schema version. The file is copied before every migration.

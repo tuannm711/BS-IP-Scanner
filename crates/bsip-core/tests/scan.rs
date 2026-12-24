@@ -1,6 +1,6 @@
-use sis_core::mac::Mac;
-use sis_core::probe::{Names, PingReply, Prober};
-use sis_core::scan::{run, Phase, ScanEvent, ScanOptions, ScanReport, StopFlag};
+use bsip_core::mac::Mac;
+use bsip_core::probe::{Names, PingReply, Prober};
+use bsip_core::scan::{run, Phase, ScanEvent, ScanOptions, ScanReport, StopFlag};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::mpsc::channel;

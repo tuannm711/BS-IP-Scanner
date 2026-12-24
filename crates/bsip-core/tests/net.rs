@@ -1,5 +1,5 @@
-use sis_core::mac::Mac;
-use sis_core::net::{dns_server_for, Adapter};
+use bsip_core::mac::Mac;
+use bsip_core::net::{dns_server_for, Adapter};
 
 fn adapter() -> Adapter {
     Adapter {

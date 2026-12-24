@@ -1,4 +1,4 @@
-use sis_core::target::{is_internal, parse_ports, parse_targets, TargetError, COMMON_PORTS};
+use bsip_core::target::{is_internal, parse_ports, parse_targets, TargetError, COMMON_PORTS};
 use std::net::Ipv4Addr;
 
 fn list(include: &str, exclude: &str) -> Vec<String> {

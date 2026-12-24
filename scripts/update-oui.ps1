@@ -1,13 +1,13 @@
-# Writes crates/sis-core/data/oui.tsv from the public IEEE registry.
+# Writes crates/bsip-core/data/oui.tsv from the public IEEE registry.
 #   .\scripts\update-oui.ps1                  downloads the three lists (about 5 MB)
 #   .\scripts\update-oui.ps1 -From C:\lists   uses oui.csv, mam.csv and oui36.csv in that folder
-param([string]$From, [string]$Out = "$PSScriptRoot\..\crates\sis-core\data\oui.tsv")
+param([string]$From, [string]$Out = "$PSScriptRoot\..\crates\bsip-core\data\oui.tsv")
 $ErrorActionPreference = 'Stop'
 
 $lists = [ordered]@{ 'oui.csv' = 'oui/oui.csv'; 'mam.csv' = 'oui28/mam.csv'; 'oui36.csv' = 'oui36/oui36.csv' }
 $temp = $null
 if (-not $From) {
-    $temp = Join-Path ([IO.Path]::GetTempPath()) "sis-oui-$PID"
+    $temp = Join-Path ([IO.Path]::GetTempPath()) "bsip-oui-$PID"
     New-Item -ItemType Directory -Path $temp | Out-Null
     foreach ($name in $lists.Keys) {
         Invoke-WebRequest "https://standards-oui.ieee.org/$($lists[$name])" -OutFile (Join-Path $temp $name)
