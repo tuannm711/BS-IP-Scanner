@@ -1,4 +1,4 @@
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod dns;
 pub mod mac;

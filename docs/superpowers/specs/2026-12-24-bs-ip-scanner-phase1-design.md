@@ -1,11 +1,11 @@
-# SmartIPScan: overall design and phase 1 specification
+# BS IP Scanner: overall design and phase 1 specification
 
 Date: 2026-12-24. Status: **approved by the owner on 2026-12-24**; so were the
 screens in Figma. Plans: `docs/superpowers/plans/`.
 
 ## 1. Purpose
 
-SmartIPScan is a Windows desktop program for the person who runs one or more internal networks. It
+BS IP Scanner is a Windows desktop program for the person who runs one or more internal networks. It
 scans addresses like the usual IP scanners, remembers every device, says which ones are known and
 which are strangers, and later reviews VLANs, security and the network design itself.
 
@@ -280,7 +280,7 @@ The Scan screen also has an **address map**, approved with the drawings. One cel
 
 ```
 ┌───────────────┬──────────────────────────────────────────────┬──────────────────┐
-│ SmartIPScan   │ Site: Head office ▾   192.168.1.0/24   [Scan] │                  │
+│ BS IP Scanner │ Site: Head office ▾   192.168.1.0/24   [Scan] │                  │
 │               ├──────────────────────────────────────────────┤  Selected device │
 │ WORK          │ Online 87 · Unknown 3 · Not allowed 0 · 12 s  │  Name, state     │
 │ ▸ Scan        │ [All] [Unknown] [Findings]        Search…     │  Type, model, OS │
@@ -307,7 +307,7 @@ State is always shown by colour **and** text.
 
 ## 12. Data
 
-- `%LOCALAPPDATA%\SmartIPScan\smartipscan.db`, WAL mode. `SIS_DATA_DIR` overrides the folder for tests.
+- `%LOCALAPPDATA%\BS IP Scanner\bs-ip-scanner.db`, WAL mode. `SIS_DATA_DIR` overrides the folder for tests.
 - Tables: `site`, `site_range`, `vlan`, `device`, `device_address`, `device_fact`, `scan`, `scan_host`, `scan_port`,
   `finding`, `setting`.
 - `PRAGMA user_version` holds the schema version. The file is copied before every migration.

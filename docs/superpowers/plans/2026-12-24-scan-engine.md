@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 1.100 (`x86_64-pc-windows-gnu`), `windows-sys` 0.59, standard library threads and channels, PowerShell 7 for the vendor script.
 
-**Specification:** `docs/superpowers/specs/2026-12-24-smartipscan-phase1-design.md`, sections 3 to 5 and 14.
+**Specification:** `docs/superpowers/specs/2026-12-24-bs-ip-scanner-phase1-design.md`, sections 3 to 5 and 14.
 
 All code below was built and tested as one prototype on this machine on 2026-12-24: all 31 tests passed and clippy was clean. The prototype scanned only 127.0.0.1. Nothing has been tried on a real network yet; Task 6 does that.
 
@@ -100,7 +100,7 @@ Thumbs.db
 ```markdown
 # Project rules
 
-SmartIPScan: a Windows network scanner in Rust. `crates/sis-core` is the engine (no UI).
+BS IP Scanner: a Windows network scanner in Rust. `crates/sis-core` is the engine (no UI).
 Specification: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`.
 
 ## Workflow
@@ -271,7 +271,7 @@ fn internal_addresses() {
 Create `crates/sis-core/src/lib.rs` with only its first line, so the crate builds:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 ```
 
 - [x] **Step 4: Run it and see it fail**
@@ -399,7 +399,7 @@ pub fn is_internal(ip: Ipv4Addr) -> bool {
 `crates/sis-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod target;
 ```
@@ -589,7 +589,7 @@ pub fn vendor(mac: Mac) -> Option<&'static str> {
 `crates/sis-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod mac;
 pub mod oui;
@@ -909,7 +909,7 @@ pub fn status_answer(data: &[u8], id: u16) -> Option<(Option<String>, Option<Mac
 `crates/sis-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod dns;
 pub mod mac;
@@ -1412,7 +1412,7 @@ pub fn run(
 `crates/sis-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod dns;
 pub mod mac;
@@ -1705,7 +1705,7 @@ impl Prober for WindowsProber {
     }
 
     fn ping(&self, ip: Ipv4Addr, timeout: Duration) -> Option<PingReply> {
-        const DATA: [u8; 32] = *b"SmartIPScan ping. SmartIPScan. .";
+        const DATA: [u8; 32] = *b"BS IP Scanner ping..............";
         let mut reply = [0u64; 32];
         let ms = timeout.as_millis().clamp(1, 60_000) as u32;
         let options = IP_OPTION_INFORMATION {
@@ -1770,7 +1770,7 @@ impl Prober for WindowsProber {
 `crates/sis-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod dns;
 pub mod mac;

@@ -1,6 +1,8 @@
 # Project rules
 
-SmartIPScan: a Windows network scanner in Rust. `crates/sis-core` is the engine (no UI).
+BS IP Scanner: a Windows network scanner in Rust. `crates/sis-core` is the engine (no UI).
+The owner chose this name on 2026-12-24. The working name was SmartIPScan; the project folder and the
+crate prefix `sis-` still come from it and are never shown to users.
 Specification: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`. Open checks: `docs/open-checks.md`.
 
 ## Workflow
