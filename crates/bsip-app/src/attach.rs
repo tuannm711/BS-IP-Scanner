@@ -4,6 +4,7 @@ use crate::wide;
 use bsip_core::profile::new_id;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Larger files are refused.
 pub const MAX_SIZE: u64 = 50 * 1024 * 1024;
@@ -14,13 +15,21 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join(format!("BS IP Scanner{name}"))
 }
 
+/// Two threads must not write a copy and delete all of them at the same time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// Deletes all copies. A file that another program still holds is tried again the next time.
 pub fn remove_all() {
-    let Ok(copies) = std::fs::read_dir(folder()) else { return };
+    remove_from(&folder());
+}
+
+fn remove_from(folder: &Path) {
+    let _one = ONE_AT_A_TIME.lock();
+    let Ok(copies) = std::fs::read_dir(folder) else { return };
     for copy in copies.flatten() {
         let _ = std::fs::remove_dir_all(copy.path());
     }
-    let _ = std::fs::remove_dir(folder());
+    let _ = std::fs::remove_dir(folder);
 }
 
 /// A name that Windows accepts, without any folder in it.
@@ -48,8 +57,9 @@ pub fn may_open(name: &str) -> bool {
     !dangerous && !NEVER.contains(&kind.as_str())
 }
 
-fn write_copy(name: &str, content: &[u8]) -> io::Result<PathBuf> {
-    let folder = folder().join(format!("{:016x}", new_id()));
+fn write_copy(folder: &Path, name: &str, content: &[u8]) -> io::Result<PathBuf> {
+    let _one = ONE_AT_A_TIME.lock();
+    let folder = folder.join(format!("{:016x}", new_id()));
     std::fs::create_dir_all(&folder)?;
     let path = folder.join(safe_name(name));
     std::fs::write(&path, content)?;
@@ -65,7 +75,7 @@ pub fn open(name: &str, content: &[u8]) -> io::Result<()> {
     if !may_open(name) {
         return Err(io::Error::other("this kind of file is not opened"));
     }
-    show(&write_copy(name, content)?)
+    show(&write_copy(&folder(), name, content)?)
 }
 
 pub fn show(path: &Path) -> io::Result<()> {
@@ -84,12 +94,13 @@ pub fn show(path: &Path) -> io::Result<()> {
     if code as isize > 32 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// `182 KB`, `4,2 MB`.
+/// `182 KB`, `4,2 MB`, `12 MB`.
 pub fn size_text(size: u64) -> String {
     match size {
         0..1_000 => format!("{size} B"),
         1_000..1_000_000 => format!("{} KB", size.div_ceil(1_000)),
-        _ => format!("{} MB", crate::i18n::decimal(size as f32 / 1e6)),
+        1_000_000..9_950_000 => format!("{} MB", crate::i18n::decimal(size as f32 / 1e6)),
+        _ => format!("{:.0} MB", size as f32 / 1e6),
     }
 }
 
@@ -111,9 +122,11 @@ mod tests {
     fn a_name_never_leaves_its_folder() {
         assert_eq!(safe_name("..\\..\\a/b:c.txt"), "....abc.txt");
         assert_eq!(safe_name(" ... "), "file");
-        let path = write_copy("..\\..\\sơ đồ.txt", b"x").unwrap();
-        assert!(path.starts_with(folder()) && path.exists());
-        remove_all();
+        // Other tests delete everything in the usual folder.
+        let own = folder().with_extension("name");
+        let path = write_copy(&own, "..\\..\\sơ đồ.txt", b"x").unwrap();
+        assert!(path.starts_with(&own) && path.exists());
+        remove_from(&own);
         assert!(!path.exists(), "also when it is read-only");
     }
 

@@ -8,6 +8,7 @@ use crate::service::control::{Control, Status as Installed};
 use crate::service::watch::{Post, SendError};
 use bsip_core::device::{Details, State};
 use bsip_core::identify::{observed, Clue, Field, Question};
+use bsip_core::infra::Reading;
 use bsip_core::mac::Mac;
 use bsip_core::net::Adapter;
 use bsip_core::probe::{Echo, Names, PingReply, Prober};
@@ -16,11 +17,12 @@ use bsip_core::profile::{
     history, new_id, Account, Contact, Customer, Dhcp, FileInfo, Forward, Internet, Item,
     Network as Settings, Profile, Remote, Wifi,
 };
-use bsip_core::scan::Host;
+use bsip_core::scan::{Host, StopFlag};
 use bsip_core::site::{Range, Site, Vlan};
 use bsip_core::monitor::schedule::{How, Repeat, Schedule};
 use bsip_core::monitor::track::{Answer, Event};
 use bsip_core::monitor::{Goal, Hours, Monitor};
+use bsip_core::snmp::{Login, Trouble};
 use bsip_core::store::{Beat, Files, Sample, State as Watched, Status, Store, StoreError};
 use bsip_core::target::{parse_targets, COMMON_PORTS};
 use std::io;
@@ -88,9 +90,11 @@ impl Control for Windows {
 /// Last part of the address, MAC, name, open ports.
 type Entry = (u8, &'static str, &'static str, &'static [u16]);
 
-const KNOWN: [Entry; 13] = [
+const KNOWN: [Entry; 16] = [
     (1, GATEWAY, "GW-VIGOR", &[22, 53, 80, 443]),
     (2, "00:1B:54:10:20:30", "SW-TANG-1", &[22, 80, 443]),
+    (3, "78:8C:B5:10:20:03", "SW-TANG-2", &[22, 80, 443]),
+    (4, "00:1B:54:10:20:44", "SW-KHO", &[80, 443]),
     (10, "00:15:5D:01:0A:10", "SRV-FILE01", &[135, 139, 445, 3389]),
     (15, "00:11:32:5A:77:01", "NAS-BACKUP", &[22, 80, 139, 443, 445]),
     (21, "3C:52:82:11:22:01", "PC-KETOAN-01", &[135, 139, 445]),
@@ -98,6 +102,7 @@ const KNOWN: [Entry; 13] = [
     (24, "3C:52:82:11:22:09", "LAPTOP-GIAMDOC", &[445]),
     (34, "44:19:B6:0A:7C:31", "CAM-CONG", &[80, 443, 554, 8000]),
     (50, "3C:D9:2B:44:55:66", "IN-KETOAN", &[80, 443, 631, 9100]),
+    (62, "78:8A:20:0B:0C:62", "AP-TANG-1", &[22]),
     (63, "78:8A:20:0B:0C:0D", "AP-TANG-2", &[22]),
     (109, "24:0A:C4:99:88:77", "ESP-CU-BAO-VE", &[80]),
     (120, "8C:79:F5:01:02:03", "TV-PHONG-HOP", &[8080, 8443]),
@@ -133,6 +138,14 @@ fn filler(n: u8) -> bool {
     !KNOWN.iter().chain(&NEW).any(|e| e.0 == n) && n > 2 && n < 250 && (n % 5 < 2 && n % 7 != 3)
 }
 
+pub fn is_filler(n: u8) -> bool {
+    filler(n)
+}
+
+pub fn mac_at(n: u8) -> Option<Mac> {
+    host_at(n)?.mac
+}
+
 fn host_at(n: u8) -> Option<Host> {
     let entry = KNOWN.iter().chain(&NEW).find(|e| e.0 == n);
     let (mac, name, ports) = match entry {
@@ -153,6 +166,8 @@ fn told(n: u8) -> Vec<Clue> {
     let clues: &[(Field, &str)] = match n {
         1 => &[(WebTitle, "Vigor2927"), (Ssh, "SSH-2.0-DraySSH_2.0")],
         2 => &[(WebTitle, "CBS350-24P")],
+        3 => &[(WebTitle, "TL-SG3428")],
+        4 => &[(WebTitle, "CBS250-8T")],
         10 => &[(SmbVersion, "10.0.20348"), (SmbName, "SRV-FILE01")],
         15 => &[
             (UpnpMaker, "Synology"),
@@ -168,7 +183,7 @@ fn told(n: u8) -> Vec<Clue> {
             (WsdType, "dn:NetworkVideoTransmitter"),
         ],
         50 => &[(IppModel, "HP LaserJet M404dn"), (WebTitle, "HP LaserJet M404dn")],
-        63 => &[(UpnpMaker, "Ubiquiti"), (UpnpModel, "U6-Lite")],
+        62 | 63 => &[(UpnpMaker, "Ubiquiti"), (UpnpModel, "U6-Lite")],
         88 => &[(WebTitle, "TL-WA1201")],
         77 | 96 | 109 => &[],
         120 => &[
@@ -214,6 +229,21 @@ impl Network for Demo {
 
     fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {
         Ok(Box::new(Demo { elsewhere: self.elsewhere, quick: self.quick }))
+    }
+
+    /// Only the four switches answer.
+    fn read(&self, ip: Ipv4Addr, _: Login, stop: &StopFlag) -> Result<Reading, Trouble> {
+        let n = ip.octets()[3];
+        for _ in 0..n {
+            self.wait(700);
+            if stop.is_set() {
+                return Err(Trouble::Stopped);
+            }
+            if n > 4 {
+                break;
+            }
+        }
+        crate::demo_gear::reading(n, false).ok_or(Trouble::Silent)
     }
 }
 
@@ -304,6 +334,7 @@ pub fn from_env(folder: &Path) -> Option<Demo> {
         if kind != "first" {
             fill_profiles(&path).expect("the demonstration can be saved");
             fill_monitoring(&path, kind == "elsewhere").expect("the demonstration can be saved");
+            crate::demo_gear::fill(&path).expect("the demonstration can be saved");
         }
     }
     Some(Demo { elsewhere: kind == "elsewhere", quick: false })
@@ -395,6 +426,13 @@ pub fn fill(path: &Path) -> bsip_core::store::Result<()> {
     }
     scan(&mut store, all(&is_online), now() - 600)?;
     Ok(())
+}
+
+/// The office with its switches, for tests of the map.
+#[cfg(test)]
+pub fn fill_for_map(path: &Path) {
+    fill(path).expect("the demonstration can be saved");
+    crate::demo_gear::fill(path).expect("the demonstration can be saved");
 }
 
 /// A change of a profile that its history remembers.

@@ -8,7 +8,8 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateDCW, CreateFontW, DeleteDC, DeleteObject, GetDeviceCaps, LineTo, MoveToEx, SelectObject,
-    SetBkMode, SetTextColor, TextOutW, DEFAULT_CHARSET, DEVMODEW, DMPAPER_A4, DM_PAPERSIZE, HDC,
+    SetBkMode, SetTextColor, TextOutW, DEFAULT_CHARSET, DEVMODEW, DMORIENT_LANDSCAPE,
+    DMORIENT_PORTRAIT, DMPAPER_A3, DMPAPER_A4, DM_ORIENTATION, DM_PAPERSIZE, HDC,
     HORZRES, LOGPIXELSX, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH,
     TRANSPARENT,
 };
@@ -23,7 +24,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 const PDF_PRINTER: &str = "Microsoft Print to PDF";
 
 /// A printer that is closed again.
-struct Printer(HDC);
+pub struct Printer(HDC);
 
 impl Drop for Printer {
     fn drop(&mut self) {
@@ -56,14 +57,26 @@ pub fn print(sheet: &Sheet, window: HWND) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The printer of Windows that writes PDF files, with A4 paper.
-fn pdf_printer() -> io::Result<Printer> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paper {
+    A4,
+    /// The long side at the bottom.
+    A3Wide,
+}
+
+/// The printer of Windows that writes PDF files.
+pub fn pdf_printer(size: Paper) -> io::Result<Printer> {
     let (driver, name) = (wide("WINSPOOL"), wide(PDF_PRINTER));
     // SAFETY: all fields may be 0; `dmFields` says which of them count.
     let mut paper: DEVMODEW = unsafe { std::mem::zeroed() };
     paper.dmSize = size_of::<DEVMODEW>() as u16;
-    paper.dmFields = DM_PAPERSIZE;
-    paper.Anonymous1.Anonymous1.dmPaperSize = DMPAPER_A4 as i16;
+    paper.dmFields = DM_PAPERSIZE | DM_ORIENTATION;
+    let (kind, turned) = match size {
+        Paper::A4 => (DMPAPER_A4, DMORIENT_PORTRAIT),
+        Paper::A3Wide => (DMPAPER_A3, DMORIENT_LANDSCAPE),
+    };
+    paper.Anonymous1.Anonymous1.dmPaperSize = kind as i16;
+    paper.Anonymous1.Anonymous1.dmOrientation = turned as i16;
     // SAFETY: the strings end with 0, and everything lives until the call returns.
     let device = unsafe { CreateDCW(driver.as_ptr(), name.as_ptr(), null(), &paper) };
     if device.is_null() {
@@ -74,12 +87,26 @@ fn pdf_printer() -> io::Result<Printer> {
 }
 
 pub fn save_pdf(sheet: &Sheet, path: &Path) -> io::Result<()> {
-    paint(sheet, &pdf_printer()?, Some(path))
+    paint(sheet, &pdf_printer(Paper::A4)?, Some(path))
 }
 
 fn paint(sheet: &Sheet, printer: &Printer, file: Option<&Path>) -> io::Result<()> {
+    document(printer, &sheet.name, file, sheet.pages.len(), |device, page| {
+        // SAFETY: the device is open, and a page has begun.
+        unsafe { paint_page(device, &sheet.pages[page]) }
+    })
+}
+
+/// Prints pages, each painted by `paint`.
+pub fn document(
+    printer: &Printer,
+    name: &str,
+    file: Option<&Path>,
+    pages: usize,
+    paint: impl Fn(HDC, usize),
+) -> io::Result<()> {
     let device = printer.0;
-    let name = wide(&sheet.name);
+    let name = wide(name);
     let file = file.map(|p| wide(&p.to_string_lossy()));
     let info = DOCINFOW {
         cbSize: size_of::<DOCINFOW>() as i32,
@@ -93,9 +120,9 @@ fn paint(sheet: &Sheet, printer: &Printer, file: Option<&Path>) -> io::Result<()
         if StartDocW(device, &info) <= 0 {
             return Err(io::Error::last_os_error());
         }
-        for page in &sheet.pages {
+        for page in 0..pages {
             let done = StartPage(device) > 0 && {
-                paint_page(device, page);
+                paint(device, page);
                 EndPage(device) > 0
             };
             if !done {
@@ -178,7 +205,7 @@ mod tests {
             text(800.0, "Trang 1 trên 2", Style::Small),
         ];
         let sheet = Sheet { name: "Phiếu mẫu".into(), pages: vec![page.clone(), page] };
-        let printer = pdf_printer().unwrap();
+        let printer = pdf_printer(Paper::A4).unwrap();
         // SAFETY: the printer is open.
         let caps = |what: u32| unsafe { GetDeviceCaps(printer.0, what as i32) as f32 };
         let shape = caps(PHYSICALHEIGHT) / caps(PHYSICALWIDTH);

@@ -5,6 +5,7 @@ pub mod changes;
 pub mod compare;
 pub mod devices;
 pub mod dialogs;
+pub mod infra;
 pub mod menu;
 pub mod monitor;
 pub mod profiles;
@@ -13,6 +14,7 @@ pub mod settings;
 pub mod sites;
 pub mod start;
 pub mod tools;
+pub mod update;
 
 use crate::i18n::tr;
 use crate::model::Row;

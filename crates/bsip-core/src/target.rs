@@ -43,7 +43,7 @@ fn parts(text: &str) -> impl Iterator<Item = &str> {
 
 /// First and last address of one part: `10.0.0.5`, `10.0.0.0/24`, `10.0.0.5-90`,
 /// `10.0.0.5-10.0.1.20`.
-pub(crate) fn bounds(part: &str) -> Result<(u32, u32), TargetError> {
+pub fn bounds(part: &str) -> Result<(u32, u32), TargetError> {
     let bad = || TargetError::Invalid(part.to_string());
     let ip = |s: &str| s.parse::<Ipv4Addr>().map(u32::from).map_err(|_| bad());
     if let Some((addr, prefix)) = part.split_once('/') {

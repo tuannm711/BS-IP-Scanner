@@ -171,7 +171,7 @@ fn how_text(how: How) -> &'static str {
 }
 
 /// `20 giây trước`, `3 phút trước`.
-fn ago(seconds: i64) -> String {
+pub(in crate::screens) fn ago(seconds: i64) -> String {
     match seconds.max(0) {
         s @ ..60 => trf!("{} giây trước", "{} s ago", s),
         s => trf!("{} trước", "{} ago", how_long(s)),

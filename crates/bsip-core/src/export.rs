@@ -1,7 +1,7 @@
 //! Writes a table as an Excel or CSV file. Texts come from the network, so none of them may be
 //! taken for a formula.
 
-use rust_xlsxwriter::{Format, Workbook, XlsxError};
+use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use std::io;
 use std::path::Path;
 
@@ -23,9 +23,28 @@ fn sheet_name(name: &str) -> String {
 }
 
 pub fn xlsx(table: &Table) -> Result<Vec<u8>, XlsxError> {
+    book(std::slice::from_ref(table))
+}
+
+/// Several tables in one file, each on a sheet of its own.
+pub fn book(tables: &[Table]) -> Result<Vec<u8>, XlsxError> {
     let mut book = Workbook::new();
-    let sheet = book.add_worksheet();
-    sheet.set_name(sheet_name(&table.name))?;
+    let mut names: Vec<String> = vec![];
+    for table in tables {
+        // Excel takes no name twice, whatever the case of its letters.
+        let own = sheet_name(&table.name);
+        let is_taken = |n: &String| names.iter().any(|o| o.to_lowercase() == n.to_lowercase());
+        let numbered = |i: usize| format!("{} {i}", own.chars().take(27).collect::<String>());
+        let mut all = std::iter::once(own.clone()).chain((2..).map(numbered));
+        let name = all.find(|n| !is_taken(n)).unwrap_or(own);
+        write_sheet(book.add_worksheet(), &name, table)?;
+        names.push(name);
+    }
+    book.save_to_buffer()
+}
+
+fn write_sheet(sheet: &mut Worksheet, name: &str, table: &Table) -> Result<(), XlsxError> {
+    sheet.set_name(name)?;
     let bold = Format::new().set_bold();
     for (column, title) in (0u16..).zip(&table.head) {
         sheet.write_string_with_format(0, column, title, &bold)?;
@@ -42,7 +61,7 @@ pub fn xlsx(table: &Table) -> Result<Vec<u8>, XlsxError> {
         sheet.autofilter(0, 0, table.rows.len() as u32, last as u16)?;
     }
     sheet.autofit();
-    book.save_to_buffer()
+    Ok(())
 }
 
 fn csv_cell(text: &str) -> String {
@@ -75,6 +94,19 @@ pub fn write(table: &Table, path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_book_has_a_sheet_for_every_table() {
+        let table = |name: &str| Table {
+            name: name.into(),
+            head: vec!["A".into()],
+            rows: vec![vec!["1".into()]],
+        };
+        // Excel allows 31 letters, no / and no name twice, in capitals or not.
+        let names = ["Cổng của SW/1", "Cổng của SW-1", "cổng của sw-1", &"x".repeat(60), ""];
+        let all: Vec<Table> = names.iter().map(|n| table(n)).collect();
+        assert!(book(&all).unwrap().starts_with(b"PK"));
+    }
+
     use super::*;
 
     fn table() -> Table {

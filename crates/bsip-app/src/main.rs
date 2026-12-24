@@ -7,15 +7,21 @@ mod book;
 mod clip;
 #[cfg(debug_assertions)]
 mod demo;
+#[cfg(debug_assertions)]
+mod demo_gear;
 mod i18n;
 mod icons;
+mod infra;
+mod json;
 mod logo;
 mod measure;
 mod model;
 mod network;
 mod open;
+mod plate;
 mod png;
 mod print;
+mod reading;
 mod run;
 mod save;
 mod screens;
@@ -26,6 +32,7 @@ mod sheet;
 mod shot;
 mod theme;
 mod titlebar;
+mod update;
 mod watching;
 mod words;
 mod worker;
@@ -116,6 +123,7 @@ fn main() -> eframe::Result<()> {
         Start::Service => service::host::run(),
         Start::Tray => service::tray::run(),
         Start::Link(link) => service::tray::follow(&link),
+        Start::Check(copy) => std::process::exit(update::try_copy(copy.as_ref())),
         Start::Install(user) => std::process::exit(service::install::help(Some(&user))),
         Start::Remove => std::process::exit(service::install::help(None)),
     }
@@ -123,7 +131,7 @@ fn main() -> eframe::Result<()> {
 }
 
 fn window() -> eframe::Result<()> {
-    let Some(_lock) = lock(&own_folder()) else {
+    let Some(lock) = lock(&own_folder()) else {
         show_running_window();
         return Ok(());
     };
@@ -138,13 +146,16 @@ fn window() -> eframe::Result<()> {
         };
     #[allow(unused_mut)]
     let mut post: Arc<dyn service::watch::Post> = Arc::new(service::telegram::Telegram);
+    #[allow(unused_mut)]
+    let mut shop: Arc<dyn update::Shop> = Arc::new(update::GitHub);
     #[cfg(debug_assertions)]
     if let Some(demo) = demo::from_env(&folder) {
         network = Arc::new(demo);
         control = Arc::new(demo::Windows::new(folder.join("shared")));
         post = Arc::new(demo::Nowhere);
+        shop = Arc::new(update::made_up::Shelf::new(&folder));
     }
-    let outside = worker::Outside { network, control, post, own: own_folder() };
+    let outside = worker::Outside { network, control, post, shop, own: own_folder() };
     let viewport = egui::ViewportBuilder::default()
         .with_title(NAME)
         .with_decorations(false)
@@ -164,6 +175,11 @@ fn window() -> eframe::Result<()> {
     );
     if let Err(e) = &result {
         message(&e.to_string());
+    }
+    // The next one needs the file that only one program can have.
+    drop(lock);
+    if update::RESTART.load(std::sync::atomic::Ordering::Relaxed) {
+        update::start_again();
     }
     result
 }

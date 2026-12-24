@@ -1,4 +1,4 @@
-//! Writes pictures as PNG files, without compression, so no library is needed.
+//! Writes pictures as PNG files.
 
 use std::path::Path;
 
@@ -15,26 +15,15 @@ fn crc32(data: &[u8]) -> u32 {
 
 /// `rgba` has four bytes for each point.
 pub fn write(path: &Path, width: usize, height: usize, rgba: &[u8]) -> std::io::Result<()> {
+    // Each line as its difference from the one above: most of a drawing becomes zeros.
     let mut raw = Vec::with_capacity((width * 4 + 1) * height);
+    let mut above = vec![0; width * 4];
     for line in rgba.chunks_exact(width * 4) {
-        raw.push(0);
-        raw.extend_from_slice(line);
+        raw.push(2);
+        raw.extend(line.iter().zip(&above).map(|(new, old)| new.wrapping_sub(*old)));
+        above.copy_from_slice(line);
     }
-    let (mut a, mut b) = (1u32, 0u32);
-    for byte in &raw {
-        a = (a + u32::from(*byte)) % 65_521;
-        b = (b + a) % 65_521;
-    }
-    let mut data = vec![0x78, 0x01];
-    let last = raw.len().div_ceil(65_535) - 1;
-    for (i, part) in raw.chunks(65_535).enumerate() {
-        let size = part.len() as u16;
-        data.push(u8::from(i == last));
-        data.extend(size.to_le_bytes());
-        data.extend((!size).to_le_bytes());
-        data.extend_from_slice(part);
-    }
-    data.extend(((b << 16) | a).to_be_bytes());
+    let data = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut chunk = |kind: &[u8], body: &[u8]| {
         out.extend((body.len() as u32).to_be_bytes());

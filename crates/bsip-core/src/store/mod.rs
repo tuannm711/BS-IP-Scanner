@@ -3,12 +3,16 @@
 
 mod clues;
 mod devices;
+#[cfg(windows)]
+mod infra;
 mod monitor;
 mod scans;
 mod sites;
 mod vault;
 
 pub use devices::{HandledFinding, OpenFinding};
+#[cfg(windows)]
+pub use infra::{Access, Box, Saved, Use};
 pub use monitor::{
     Beat, Latest, Notice, Sample, Service, State, Way, FOREVER, KEEP_MINUTES,
 };
@@ -31,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema3.sql"),
     include_str!("schema4.sql"),
     include_str!("schema5.sql"),
+    include_str!("schema6.sql"),
 ];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.
@@ -123,6 +128,15 @@ impl Store {
         self.db.execute(sql, [key, value])?;
         Ok(())
     }
+}
+
+/// Writes everything that is in this file into a new one, while others may use it.
+pub fn copy(from: &Path, to: &Path) -> Result<()> {
+    use rusqlite::OpenFlags;
+    let db = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    Ok(())
 }
 
 fn open_with(path: &Path, migrations: &[&str]) -> Result<Connection> {

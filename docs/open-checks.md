@@ -34,3 +34,30 @@ No automatic test installs a service, writes to `ProgramData` or the registry, o
 | Telegram | The owner enters their own token and receiver and presses "Gửi thử". Then read a real notice: no IP or MAC address in it | 2026-12-24 |
 | Newer exe | Start a newer exe while the old service runs: the red banner, "Cập nhật dịch vụ", and the history goes on | 2026-12-24 |
 | A week of running | Memory and processor of the service stay low, and the database grows slowly | 2026-12-24 |
+
+## Switches, VLANs and the map
+
+SNMP was only tried with made-up devices. Ask the owner of the network first; the app only reads.
+
+| Check | How | Added |
+|---|---|---|
+| A real switch, version 2c and 3 | Turn on SNMP (read only) at one switch, add the access, "Đọc ngay". Compare ports, speeds, VLANs and errors with the page of the switch | 2026-12-25 |
+| Several makers | At least Cisco, TP-Link and DrayTek or MikroTik; note what is missing, without customer data | 2026-12-25 |
+| The map | Compare it with the cables: which port leads where, access points, unmanaged switches | 2026-12-25 |
+| A wrong password | The app says so, and the switch counts one try and not many | 2026-12-25 |
+| Another network | At another site nothing is sent over SNMP; the screen says why | 2026-12-25 |
+| Find the port | Take a computer that just sent something and look at the port; plug it elsewhere, read again: "đổi chỗ cắm" | 2026-12-25 |
+| Reading by the service | Monitoring on, wait for two readings; unplug a line between switches where nobody is disturbed: one notice | 2026-12-25 |
+| The files | Print the PDF on A3 or A4, open the Excel file | 2026-12-25 |
+
+## Updates
+
+Nothing was released yet, so the way from one version to the next was only tried with a made-up GitHub.
+
+| Check | How | Added |
+|---|---|---|
+| The key | The owner runs `scripts/new-update-key.ps1 -Copy <file outside the repository>` once, commits the public key, and keeps the copy and its password in two safe places | 2026-12-25 |
+| The first update | Release 0.1.0 and then a small 0.1.1, each with the three files from `dist`. 0.1.0 has to find, load and install it; data and settings stay | 2026-12-25 |
+| With monitoring | The same with the service on: Windows asks once, the history goes on | 2026-12-25 |
+| A damaged file | Change one byte of the exe of a draft release for testing: refused and deleted | 2026-12-25 |
+| Virus scanner | SmartScreen and Defender let the new exe start | 2026-12-25 |

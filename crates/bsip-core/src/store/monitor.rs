@@ -221,6 +221,8 @@ impl Store {
                 quiet_from: r.get("quiet_from")?,
                 quiet_to: r.get("quiet_to")?,
                 kinds: kinds.split(',').filter_map(notice::Kind::from_code).collect(),
+                gear: r.get("gear")?,
+                gear_every: r.get("gear_every")?,
             })
         });
         Ok(found.optional()?.unwrap_or_default().clamped())
@@ -230,7 +232,8 @@ impl Store {
         let m = m.clone().clamped();
         let kinds: Vec<&str> = m.kinds.iter().map(|k| k.code()).collect();
         self.db.execute(
-            "INSERT OR REPLACE INTO monitor VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT OR REPLACE INTO monitor
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 site,
                 m.on,
@@ -241,7 +244,9 @@ impl Store {
                 m.quiet,
                 m.quiet_from,
                 m.quiet_to,
-                kinds.join(",")
+                kinds.join(","),
+                m.gear,
+                m.gear_every
             ],
         )?;
         Ok(())

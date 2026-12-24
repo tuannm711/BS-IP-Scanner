@@ -4,24 +4,30 @@
 use crate::attach;
 use crate::book::{self, Ask, News as BookNews, Shared};
 use crate::i18n::{now, tr};
+use crate::infra::Infra;
 use crate::measure::{self, News};
 use crate::network::{connections, Connection, Network};
+use crate::reading::{self, Answer, Fault, Refusal};
 use crate::run::{identities, known, run_scan, save_clues, Step};
 use crate::service::control::Control;
 use crate::service::watch::{Post, SendError};
-use crate::service::{secret, switch, tray::GO};
+use crate::service::secret::{self, Purpose};
+use crate::service::{switch, tray::GO};
 use crate::settings::Settings;
+use crate::update::{self, Shop, Version};
 use crate::watching::{History, ServiceNow, Setup, Watching};
 use bsip_core::identify::Identity;
 use bsip_core::diff::{compare, Change};
 use bsip_core::export::{self, Table};
 use bsip_core::device::{Details, Device, State};
+use bsip_core::infra::map::{Node, Record};
 use bsip_core::mac::Mac;
 use bsip_core::monitor::{Goal, Hours};
 use bsip_core::scan::{self, Clues, Host, ScanOptions, StopFlag};
 use bsip_core::site::Site;
 use bsip_core::store::{
-    HandledFinding, OpenFinding, ScanLine, Sighting, SiteNumbers, Store, StoreError, Summary,
+    Access, HandledFinding, OpenFinding, ScanLine, Sighting, SiteNumbers, Store, StoreError,
+    Summary,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -68,9 +74,51 @@ enum Cmd {
     HistorySize,
     /// Encrypts the token of the bot.
     Seal(Zeroizing<String>),
+    /// The access, and the devices that are asked with it. Then they are asked.
+    SaveAccess(i64, Box<NewAccess>, Vec<i64>, StopFlag),
+    DeleteAccess(i64, i64),
+    /// Asks the switches, or only these.
+    ReadSwitches(i64, Option<Vec<i64>>, StopFlag),
+    /// What they answered.
+    SwitchesTold(i64, Vec<(i64, Answer)>),
+    SaveRecord(i64, Box<NewRecord>),
+    DeleteRecord(i64, i64),
     /// Something outside of the database may have changed.
     LookAgain,
     Close,
+}
+
+/// Fills a file that the user chose.
+pub type Writer = Box<dyn FnOnce(&std::path::Path) -> std::io::Result<()> + Send>;
+
+/// An access as the user typed it. A secret that is None stays as it was saved.
+pub struct NewAccess {
+    /// Without its secrets.
+    pub access: Access,
+    pub secret: Option<Zeroizing<String>>,
+    pub privacy: Option<Zeroizing<String>>,
+}
+
+/// A connection as the user wrote it down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRecord {
+    /// The device; None for a new switch of this name that has no address.
+    pub child: Option<Node>,
+    pub name: String,
+    pub parent: Node,
+    pub port: String,
+}
+
+/// How far the questions to the switches are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadNews {
+    /// So many are asked now.
+    Begun(usize),
+    /// One has answered, or not.
+    Told(i64, Option<Fault>),
+    /// All of them. So many things are different from before.
+    Ended(usize),
+    Refused(Refusal),
 }
 
 /// What was asked of Windows.
@@ -91,6 +139,7 @@ pub struct SiteData {
     pub identities: HashMap<i64, Arc<Identity>>,
     /// Scans that have ended, the newest first.
     pub scans: Vec<ScanLine>,
+    pub infra: Arc<Infra>,
 }
 
 #[derive(Debug)]
@@ -108,6 +157,8 @@ pub enum Msg {
     /// What is different between two scans.
     Compared { before: i64, after: i64, changes: Vec<Change> },
     Measured(News),
+    /// About the switches of this site.
+    Reading(i64, ReadNews),
     Book(BookNews),
     /// The name of the file that was written, nothing when the user left the dialog.
     Exported(Result<Option<String>, String>),
@@ -129,6 +180,8 @@ pub enum Msg {
     Tested(Result<(), SendError>),
     /// The icon in the corner or a notice wants this screen.
     Go(String),
+    /// About a newer version of the app.
+    Update(update::News),
     /// Something could not be read or saved.
     Failed(String),
 }
@@ -139,6 +192,7 @@ pub struct Outside {
     pub network: Arc<dyn Network>,
     pub control: Arc<dyn Control>,
     pub post: Arc<dyn Post>,
+    pub shop: Arc<dyn Shop>,
     /// The folder of this user, where the data is without monitoring.
     pub own: PathBuf,
 }
@@ -305,12 +359,61 @@ impl Worker {
         });
     }
 
+    /// Asks for the newest version of the app; [`Msg::Update`] brings this and the next answers.
+    pub fn check_update(&self) {
+        self.beside(|shop, out| {
+            out.send(Msg::Update(update::News::Checked(update::ask(shop))));
+        });
+    }
+
+    pub fn fetch_update(&self, folder: PathBuf, version: Version) -> StopFlag {
+        let stop = StopFlag::default();
+        let stopped = stop.clone();
+        self.beside(move |shop, out| {
+            let shown = std::cell::Cell::new(Instant::now());
+            let tell = |have| {
+                if shown.get().elapsed() > Duration::from_millis(100) {
+                    shown.set(Instant::now());
+                    out.send(Msg::Update(update::News::Loaded(have)));
+                }
+            };
+            let done = update::fetch(shop, &folder, version, &stopped, tell);
+            out.send(Msg::Update(update::News::Fetched(done)));
+        });
+        stop
+    }
+
+    pub fn install_update(&self, folder: PathBuf) {
+        self.beside(move |shop, out| {
+            let done = update::install(shop, &folder);
+            out.send(Msg::Update(update::News::Installed(done)));
+        });
+    }
+
+    /// Deletes what earlier versions have left.
+    pub fn clean_up(&self, folder: PathBuf) {
+        let own = self.outside.own.clone();
+        self.beside(move |shop, _| update::clean_up(shop.exe(), &[folder, own]));
+    }
+
+    pub fn shop(&self) -> &dyn Shop {
+        self.outside.shop.as_ref()
+    }
+
+    fn beside(&self, work: impl FnOnce(&dyn Shop, &Out) + Send + 'static) {
+        let (shop, out) = (self.outside.shop.clone(), self.out.clone());
+        std::thread::spawn(move || work(shop.as_ref(), &out));
+    }
+
     /// Sends one message with the bot; [`Msg::Tested`] tells whether it arrived. Without a new
     /// token the saved one is used.
     pub fn test_telegram(&self, token: Zeroizing<String>, saved: String, to: String, text: String) {
         let (post, out) = (self.outside.post.clone(), self.out.clone());
         std::thread::spawn(move || {
-            let token = if token.is_empty() { secret::reveal(&saved) } else { Some(token) };
+            let token = match token.is_empty() {
+                true => secret::reveal(Purpose::Telegram, &saved),
+                false => Some(token),
+            };
             let answer = match token {
                 Some(token) => post.send(&token, &to, &text),
                 None => Err(SendError::Refused(
@@ -322,6 +425,28 @@ impl Worker {
     }
     pub fn save_settings(&self, settings: Settings) {
         self.send(Cmd::SaveSettings(settings));
+    }
+
+    /// Saves an access and asks its devices. Set the flag to stop asking.
+    pub fn save_access(&self, site: i64, access: NewAccess, devices: Vec<i64>) -> StopFlag {
+        let stop = StopFlag::default();
+        self.send(Cmd::SaveAccess(site, Box::new(access), devices, stop.clone()));
+        stop
+    }
+    pub fn delete_access(&self, site: i64, access: i64) {
+        self.send(Cmd::DeleteAccess(site, access));
+    }
+    /// Asks all switches that have an access, or only these. [`Msg::Reading`] tells the rest.
+    pub fn read_switches(&self, site: i64, only: Option<Vec<i64>>) -> StopFlag {
+        let stop = StopFlag::default();
+        self.send(Cmd::ReadSwitches(site, only, stop.clone()));
+        stop
+    }
+    pub fn save_record(&self, site: i64, record: NewRecord) {
+        self.send(Cmd::SaveRecord(site, Box::new(record)));
+    }
+    pub fn delete_record(&self, site: i64, record: i64) {
+        self.send(Cmd::DeleteRecord(site, record));
     }
 
     /// Starts a scan. Set the flag to stop it.
@@ -361,6 +486,18 @@ impl Worker {
             measure::way(id, &text, network.as_ref(), &stopped, tell);
         });
         stop
+    }
+
+    /// Asks for a file and lets `write` fill it; [`Msg::Exported`] tells the end.
+    pub fn write_file(&self, files: rfd::FileDialog, write: Writer) {
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            let answer = files.save_file().map(|path| {
+                write(&path).map_err(|e| e.to_string())?;
+                Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            });
+            out.send(Msg::Exported(answer.transpose()));
+        });
     }
 
     /// Asks for a file and writes the table into it; [`Msg::Exported`] tells the end.
@@ -676,12 +813,16 @@ impl Keeper {
                 self.out.send(Msg::History(Box::new(history)));
             }
             Cmd::HistorySize => self.out.send(Msg::HistorySize(store.history_size()?)),
-            Cmd::Seal(token) => self.out.send(Msg::Sealed(secret::seal(&token))),
+            Cmd::Seal(token) => self.out.send(Msg::Sealed(secret::seal(Purpose::Telegram, &token))),
             Cmd::LookAgain => self.send_service(store)?,
             Cmd::SaveSite(site) => {
                 let id = store.save_site(&site)?;
                 self.send_sites(store)?;
                 self.out.send(Msg::SiteSaved(id));
+                if id == self.site {
+                    // The review of the VLANs depends on what the site declares.
+                    self.send_data(store, id)?;
+                }
             }
             Cmd::DeleteSite(site) => {
                 store.delete_site(site)?;
@@ -758,6 +899,57 @@ impl Keeper {
                     let _ = tx.send(Cmd::Told(site, hosts, told.unwrap_or_default()));
                 });
             }
+            Cmd::SaveAccess(site, new, devices, stop) => {
+                let Some(access) = sealed(store, site, *new)? else {
+                    self.out.send(Msg::Reading(site, ReadNews::Ended(0)));
+                    let text = tr(
+                        "Windows không mã hoá được mật khẩu, nên chưa lưu.",
+                        "Windows could not encrypt the password, so it is not saved.",
+                    );
+                    self.out.send(Msg::Failed(text.into()));
+                    return Ok(());
+                };
+                let saved = store.save_access(site, &access, &devices);
+                if saved.is_err() {
+                    self.out.send(Msg::Reading(site, ReadNews::Ended(0)));
+                }
+                saved?;
+                self.send_data(store, site)?;
+                self.read_switches(store, site, Some(&devices), stop)?;
+            }
+            Cmd::DeleteAccess(site, access) => {
+                store.delete_access(access)?;
+                self.send_data(store, site)?;
+            }
+            Cmd::ReadSwitches(site, only, stop) => {
+                self.read_switches(store, site, only.as_deref(), stop)?;
+            }
+            Cmd::SwitchesTold(site, answers) => {
+                let kept = reading::keep(store, site, &answers, now());
+                // The window waits for this message, also when saving failed.
+                let new = kept.as_ref().map_or(0, Vec::len);
+                self.out.send(Msg::Reading(site, ReadNews::Ended(new)));
+                kept?;
+                self.send_data(store, site)?;
+            }
+            Cmd::SaveRecord(site, new) => {
+                let child = match new.child {
+                    Some(child) => child,
+                    None => Node::Box(store.save_box(site, &new.name)?),
+                };
+                let (parent, port) = (new.parent, new.port);
+                store.save_record(site, &Record { id: 0, child, parent, port })?;
+                self.send_data(store, site)?;
+            }
+            Cmd::DeleteRecord(site, record) => {
+                let all = store.records(site)?;
+                store.delete_record(record)?;
+                // A switch that only this connection told about goes with it.
+                if let Some(Node::Box(id)) = all.iter().find(|r| r.id == record).map(|r| r.child) {
+                    store.delete_box(id)?;
+                }
+                self.send_data(store, site)?;
+            }
             Cmd::Compare(before, after) => {
                 let sides = store.side(before)?.zip(store.side(after)?);
                 let changes = sides.map(|(a, b)| compare(&a, &b)).unwrap_or_default();
@@ -778,6 +970,39 @@ impl Keeper {
         Ok(())
     }
 
+    /// Asks switches on a thread of its own, when the computer is at the site.
+    fn read_switches(
+        &self,
+        store: &Store,
+        site: i64,
+        only: Option<&[i64]>,
+        stop: StopFlag,
+    ) -> Result<(), StoreError> {
+        let read = reading::jobs(store, site, only);
+        let found = store.sites().map(|all| all.into_iter().find(|s| s.id == site));
+        let (jobs, found) = match (read, found) {
+            (Ok(jobs), Ok(Some(found))) => (jobs, found),
+            (read, found) => {
+                self.out.send(Msg::Reading(site, ReadNews::Ended(0)));
+                return read.map(|_| ()).and(found.map(|_| ()));
+            }
+        };
+        let (tx, out) = (self.tx.clone(), self.out.clone());
+        let network = self.outside.network.clone();
+        std::thread::spawn(move || {
+            if let Err(refusal) = reading::may_ask(network.as_ref(), &found) {
+                return out.send(Msg::Reading(site, ReadNews::Refused(refusal)));
+            }
+            out.send(Msg::Reading(site, ReadNews::Begun(jobs.len())));
+            let answers = reading::ask(network.as_ref(), jobs, &stop, |device, answer| {
+                let fault = answer.as_ref().err().copied();
+                out.send(Msg::Reading(site, ReadNews::Told(device, fault)));
+            });
+            let _ = tx.send(Cmd::SwitchesTold(site, answers));
+        });
+        Ok(())
+    }
+
     fn send_sites(&self, store: &Store) -> Result<(), StoreError> {
         self.out.send(Msg::Sites(store.sites()?, store.site_numbers()?));
         Ok(())
@@ -785,9 +1010,12 @@ impl Keeper {
 
     fn send_data(&self, store: &Store, site: i64) -> Result<(), StoreError> {
         let (devices, picture) = (store.devices(site)?, store.picture(site)?);
+        let identities = identities(store, site, &devices, &picture)?;
+        let infra = Infra::with(store, site, (&devices, &picture, &identities), now())?;
         self.out.send(Msg::Data(Box::new(SiteData {
             site,
-            identities: identities(store, site, &devices, &picture)?,
+            infra: Arc::new(infra),
+            identities,
             devices,
             picture,
             open: store.open_findings(site)?,
@@ -798,13 +1026,28 @@ impl Keeper {
     }
 }
 
+/// The access as it may be saved. None when Windows does not encrypt.
+fn sealed(store: &Store, site: i64, new: NewAccess) -> Result<Option<Access>, StoreError> {
+    let old = store.accesses(site)?.into_iter().find(|a| a.id == new.access.id);
+    let old = old.unwrap_or_default();
+    let seal = |text: Option<Zeroizing<String>>, old: String| match text {
+        None => Some(old),
+        Some(text) if text.is_empty() => Some(String::new()),
+        Some(text) => secret::seal(Purpose::Snmp, &text),
+    };
+    let secrets = seal(new.secret, old.secret).zip(seal(new.privacy, old.privacy_secret));
+    Ok(secrets.map(|(secret, privacy_secret)| Access { secret, privacy_secret, ..new.access }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bsip_core::identify::{Clue, Field, Kind, Question};
     use bsip_core::net::Adapter;
     use bsip_core::probe::{Names, PingReply, Prober};
+    use bsip_core::infra::{About, Reading};
     use bsip_core::site::Range;
+    use bsip_core::snmp::{Login, Trouble};
     use bsip_core::store::Owner;
     use bsip_core::target::parse_targets;
     use std::collections::BTreeMap;
@@ -818,6 +1061,8 @@ mod tests {
         unplugged: AtomicBool,
         slow: bool,
         asked: Arc<AtomicUsize>,
+        /// Questions over SNMP.
+        read: AtomicUsize,
     }
     /// Waits so long for an answer, and counts the questions.
     struct FakeProber(Duration, Arc<AtomicUsize>);
@@ -870,11 +1115,19 @@ mod tests {
             let wait = if self.slow { 40 } else { 0 };
             Ok(Box::new(FakeProber(Duration::from_millis(wait), self.asked.clone())))
         }
+        fn read(&self, at: Ipv4Addr, login: Login, _: &StopFlag) -> Result<Reading, Trouble> {
+            assert_eq!(at, ip(2));
+            assert!(matches!(login, Login::V2c { community } if *community == "mau-doc"));
+            self.read.fetch_add(1, Ordering::Relaxed);
+            let about = About { name: "SW-MAU".into(), ..About::default() };
+            Ok(Reading { about, ..Reading::default() })
+        }
     }
 
     fn outside(folder: &Path, network: Arc<Fake>) -> Outside {
         let control = Arc::new(switch::tests::Fake::new(folder.join("shared")));
-        Outside { network, control, post: Arc::new(NoPost), own: folder.into() }
+        let shop = Arc::new(update::made_up::Shelf::empty());
+        Outside { network, control, post: Arc::new(NoPost), shop, own: folder.into() }
     }
 
     struct NoPost;
@@ -1003,6 +1256,63 @@ mod tests {
         });
         assert_eq!((count, asked()), ((2, 1), 4));
         assert_eq!(of(&t.data(), 1), Some(Kind::AccessPoint));
+    }
+
+    #[test]
+    fn switches_are_read_at_their_site_only() {
+        let t = Test::new("switches", false);
+        let site = t.site();
+        t.worker().scan(site, options(&[]));
+        let device = t.data().devices[1].id;
+        t.end();
+        let news = || {
+            t.wait(|m| match m {
+                Msg::Reading(_, news @ (ReadNews::Ended(_) | ReadNews::Refused(_))) => Some(news),
+                Msg::Failed(e) => panic!("{e}"),
+                _ => None,
+            })
+        };
+        let access = |secret: &str| NewAccess {
+            access: Access { name: "Rack".into(), version: 2, ..Access::default() },
+            secret: Some(secret.to_string().into()),
+            privacy: None,
+        };
+        // The site does not say which gateway it has, so nothing may be sent.
+        t.worker().save_access(site, access("mau-doc"), vec![device]);
+        assert_eq!(news(), ReadNews::Refused(Refusal::Unclear));
+        assert_eq!(t.fake.read.load(Ordering::Relaxed), 0);
+        let of = |mac: u8| Site {
+            id: site,
+            name: "A".into(),
+            gateway_ip: Some(ip(1)),
+            gateway_mac: Some(Mac([0, 0x1D, 0xAA, 0, 0, mac])),
+            ..Site::default()
+        };
+        t.worker().save_site(of(9));
+        t.worker().read_switches(site, None);
+        assert_eq!(news(), ReadNews::Refused(Refusal::Elsewhere));
+        assert_eq!(t.fake.read.load(Ordering::Relaxed), 0);
+        t.worker().save_site(of(1));
+        t.worker().read_switches(site, None);
+        assert_eq!(news(), ReadNews::Ended(0));
+        let data = t.data();
+        assert_eq!(data.infra.saved.len(), 1);
+        assert_eq!(data.infra.saved[0].reading.about.name, "SW-MAU");
+        // What is saved is not what was typed.
+        let sealed = data.infra.accesses[0].secret.clone();
+        assert!(!sealed.is_empty() && !sealed.contains("mau-doc"));
+
+        let (child, parent) = (None, Node::Device(device));
+        let record = NewRecord { child, name: "Hub".into(), parent, port: "3".into() };
+        t.worker().save_record(site, record);
+        let data = t.data();
+        assert_eq!((data.infra.records.len(), data.infra.boxes.len()), (1, 1));
+        t.worker().delete_record(site, data.infra.records[0].id);
+        let data = t.data();
+        assert_eq!((data.infra.records.len(), data.infra.boxes.len()), (0, 0));
+        t.worker().delete_access(site, data.infra.accesses[0].id);
+        let data = t.data();
+        assert!(data.infra.accesses.is_empty() && data.infra.saved.is_empty());
     }
 
     #[test]

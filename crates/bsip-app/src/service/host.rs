@@ -3,7 +3,8 @@
 use super::log::Log;
 use super::telegram::Telegram;
 use super::watch::{Outside, Service};
-use super::{install, secret};
+use super::install;
+use super::secret::{self, Purpose};
 use crate::i18n::{now, tr};
 use crate::network::WindowsNetwork;
 use crate::{trf, wide, DATA_FILE};
@@ -98,7 +99,7 @@ fn work(home: &Path, stop: &Receiver<()>) {
     let outside = Outside {
         network: Arc::new(WindowsNetwork),
         post: Arc::new(Telegram),
-        reveal: secret::reveal,
+        reveal: |sealed| secret::reveal(Purpose::Telegram, sealed),
     };
     let service = store.and_then(|s| Service::new(s, outside, log.clone(), now()));
     match service {

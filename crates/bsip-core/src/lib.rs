@@ -8,6 +8,8 @@ pub mod export;
 pub mod findings;
 pub mod identify;
 pub mod identity;
+#[cfg(windows)]
+pub mod infra;
 pub mod mac;
 pub mod monitor;
 pub mod net;
@@ -17,6 +19,8 @@ pub mod probe;
 pub mod profile;
 pub mod scan;
 pub mod site;
+#[cfg(windows)]
+pub mod snmp;
 pub mod store;
 pub mod target;
 pub mod text;

@@ -15,10 +15,17 @@ pub enum Kind {
     FixedIpTaken,
     WrongVlan,
     Slow,
+    /// A line between switches is down.
+    LineDown,
+    /// A switch that nobody knows is behind a port.
+    NewSwitch,
+    VlanChanged,
+    Moved,
+    PortErrors,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 13] = [
         Kind::NewDevice,
         Kind::NotAllowed,
         Kind::Lost,
@@ -27,6 +34,11 @@ impl Kind {
         Kind::FixedIpTaken,
         Kind::WrongVlan,
         Kind::Slow,
+        Kind::LineDown,
+        Kind::NewSwitch,
+        Kind::VlanChanged,
+        Kind::Moved,
+        Kind::PortErrors,
     ];
 
     /// The name in the database. Never change one.
@@ -40,6 +52,11 @@ impl Kind {
             Kind::FixedIpTaken => "fixed_ip",
             Kind::WrongVlan => "wrong_vlan",
             Kind::Slow => "slow",
+            Kind::LineDown => "line_down",
+            Kind::NewSwitch => "new_switch",
+            Kind::VlanChanged => "vlan_changed",
+            Kind::Moved => "moved",
+            Kind::PortErrors => "port_errors",
         }
     }
 
@@ -48,7 +65,7 @@ impl Kind {
     }
 
     pub fn is_on_at_first(self) -> bool {
-        !matches!(self, Kind::WrongVlan | Kind::Slow)
+        !matches!(self, Kind::WrongVlan | Kind::Slow | Kind::Moved | Kind::PortErrors)
     }
 
     /// What a finding of a scan is told as. Another MAC address with DHCP is not worth a notice.
@@ -59,8 +76,19 @@ impl Kind {
             findings::Kind::NewDevice => Some(Kind::NewDevice),
             findings::Kind::WrongVlan => Some(Kind::WrongVlan),
             findings::Kind::FixedIpTaken => Some(Kind::FixedIpTaken),
-            findings::Kind::MacChanged => None,
+            findings::Kind::HiddenSwitch => Some(Kind::NewSwitch),
+            findings::Kind::LineDown => Some(Kind::LineDown),
+            findings::Kind::PortVlans => Some(Kind::VlanChanged),
+            findings::Kind::Moved => Some(Kind::Moved),
+            findings::Kind::PortErrors => Some(Kind::PortErrors),
+            findings::Kind::MacChanged | findings::Kind::Firmware => None,
         }
+    }
+
+    /// Is it about switches, and needs them to be read?
+    pub fn is_of_switches(self) -> bool {
+        use Kind::{LineDown, Moved, NewSwitch, PortErrors, VlanChanged};
+        matches!(self, LineDown | Moved | NewSwitch | PortErrors | VlanChanged)
     }
 }
 

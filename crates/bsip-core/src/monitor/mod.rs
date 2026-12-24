@@ -30,6 +30,9 @@ pub struct Monitor {
     pub quiet_to: u16,
     /// What the user wants to be told.
     pub kinds: Vec<Kind>,
+    /// Read the switches again and again, after so many minutes.
+    pub gear: bool,
+    pub gear_every: u32,
 }
 
 impl Default for Monitor {
@@ -44,6 +47,8 @@ impl Default for Monitor {
             quiet_from: 22 * 60,
             quiet_to: 6 * 60,
             kinds: Kind::ALL.into_iter().filter(|k| k.is_on_at_first()).collect(),
+            gear: true,
+            gear_every: 30,
         }
     }
 }
@@ -54,6 +59,7 @@ impl Monitor {
         self.every = self.every.clamp(10, 3_600);
         self.fails = self.fails.clamp(2, 10);
         self.slow_ms = self.slow_ms.clamp(1, 5_000);
+        self.gear_every = self.gear_every.clamp(5, 1_440);
         self.quiet_from %= schedule::DAY_MINUTES;
         self.quiet_to %= schedule::DAY_MINUTES;
         self

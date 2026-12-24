@@ -221,6 +221,33 @@
 - **Fix:** a script file with a mandatory parameter that checks that the folder exists.
 - **Lesson:** never start the app by hand from a line that can lose `BSIP_DATA_DIR`; check the variable first.
 
+## L-31: a commit that clippy did not like
+
+- **Problem:** the SNMP part was committed while clippy still had complaints; the next step had to fix them.
+- **Cause:** only the tests had been run before the commit.
+- **Lesson:** tests, clippy and the length of the lines, all three, before every commit.
+
+## L-32: the gateway has a place as well
+
+- **Problem:** the search said that the gateway is plugged into the first switch, and not that the way starts
+  there. In the table of a switch the gateway is a device like any other.
+- **Fix:** a device that is a node of the map is looked up there first, and only then among the places.
+- **Lesson:** test every search with the first and the last device of the tree, not only with one in the middle.
+
+## L-33: a test failed now and then, two threads and one folder
+
+- **Problem:** a file could not be written into the folder that had just been made for it.
+- **Cause:** the tests share one folder for copies, and every start of a worker deletes it.
+- **Fix:** writing and deleting take the same lock; the test has a folder of its own.
+- **Lesson:** a function that deletes "everything" gets the folder as a parameter, so that a test can give its own.
+
+## L-34: pictures without compression
+
+- **Problem:** the map as a picture had 16 MB.
+- **Cause:** `png.rs` was written for icons and stored the points as they are.
+- **Fix:** `miniz_oxide`, which was already in `Cargo.lock`; now below 1 MB.
+- **Lesson:** look at the real file, its size included, before a new export is called done.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

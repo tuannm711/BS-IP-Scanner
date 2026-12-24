@@ -1,5 +1,6 @@
 //! Questions that must be answered before the app goes on. One is open at a time.
 
+use super::{infra, update};
 use super::monitor::asks;
 use super::scan::{explain, explain_ports};
 use crate::app::{App, Dialog, Handled, Screen, Then, Wanted};
@@ -152,6 +153,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Watched(choice) => asks::watched(app, ctx, choice),
         Dialog::Schedule { index, form } => asks::schedule(app, ctx, *index, form),
         Dialog::Telegram(bot) => asks::telegram(app, ctx, bot),
+        Dialog::Accesses => infra::asks::accesses(app, ctx),
+        Dialog::Access(form) => infra::asks::access(app, ctx, form),
+        Dialog::Answers => infra::asks::answers(app, ctx),
+        Dialog::Record(joint) => infra::asks::record(app, ctx, joint),
+        Dialog::ExportInfra(parts) => infra::export::ask(app, ctx, parts),
+        Dialog::Update => update::show(app, ctx),
+        Dialog::Updated => update::done(app, ctx),
         Dialog::Unsaved { then } => unsaved(app, ctx, *then),
         Dialog::Closing { stopping } => closing(app, ctx, stopping),
     };

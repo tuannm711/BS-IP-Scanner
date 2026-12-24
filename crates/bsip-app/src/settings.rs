@@ -51,6 +51,20 @@ pub struct Settings {
     pub telegram_to: String,
     /// Say what a device is instead of its name.
     pub telegram_types: bool,
+    /// Ask once a day whether there is a newer version of the app.
+    pub update_check: bool,
+    /// When that was asked last.
+    pub update_checked: i64,
+    /// The newer version that was found then.
+    pub update_known: String,
+    /// A version that the user does not want.
+    pub update_skip: String,
+    /// Put the version that waits in place at the next start.
+    pub update_later: bool,
+    /// What is new in the version that was put in place, one point per line.
+    pub update_notes: String,
+    /// The version of the app that was here last.
+    pub version: String,
     /// The site that was open last.
     pub site: i64,
 }
@@ -80,6 +94,13 @@ impl Default for Settings {
             telegram_token: String::new(),
             telegram_to: String::new(),
             telegram_types: false,
+            update_check: true,
+            update_checked: 0,
+            update_known: String::new(),
+            update_skip: String::new(),
+            update_later: false,
+            update_notes: String::new(),
+            version: String::new(),
             site: 0,
         }
     }
@@ -118,6 +139,8 @@ impl Settings {
         flag("tray", &mut s.tray);
         flag("telegram", &mut s.telegram);
         flag("telegram_types", &mut s.telegram_types);
+        flag("update_check", &mut s.update_check);
+        flag("update_later", &mut s.update_later);
         let number = |key: &str, min: u32, max: u32, target: &mut u32| {
             if let Some(n) = read(key).and_then(|text| text.parse::<u32>().ok()) {
                 *target = n.clamp(min, max);
@@ -136,6 +159,12 @@ impl Settings {
         s.custom_ports = read("custom_ports").unwrap_or_default();
         s.telegram_token = read("telegram_token").unwrap_or_default();
         s.telegram_to = read("telegram_to").unwrap_or_default();
+        s.update_known = read("update_known").unwrap_or_default();
+        s.update_skip = read("update_skip").unwrap_or_default();
+        s.update_notes = read("update_notes").unwrap_or_default();
+        s.version = read("version").unwrap_or_default();
+        let time = read("update_checked").and_then(|text| text.parse().ok());
+        s.update_checked = time.unwrap_or_default();
         s.site = read("site").and_then(|text| text.parse().ok()).unwrap_or_default();
         s
     }
@@ -165,6 +194,13 @@ impl Settings {
             ("telegram_token", self.telegram_token.clone()),
             ("telegram_to", self.telegram_to.clone()),
             ("telegram_types", flag(self.telegram_types)),
+            ("update_check", flag(self.update_check)),
+            ("update_checked", self.update_checked.to_string()),
+            ("update_known", self.update_known.clone()),
+            ("update_skip", self.update_skip.clone()),
+            ("update_later", flag(self.update_later)),
+            ("update_notes", self.update_notes.clone()),
+            ("version", self.version.clone()),
             ("site", self.site.to_string()),
         ]
     }
@@ -222,6 +258,13 @@ mod tests {
             telegram_token: "00ff".into(),
             telegram_to: "123".into(),
             telegram_types: true,
+            update_check: false,
+            update_checked: 1_800_000_000,
+            update_known: "0.2.0".into(),
+            update_skip: "0.2.0".into(),
+            update_later: true,
+            update_notes: "A\nB".into(),
+            version: "0.1.0".into(),
             site: 7,
         };
         let saved: HashMap<_, _> = s.save().into_iter().collect();
@@ -234,9 +277,16 @@ mod tests {
     fn damaged_settings_do_no_harm() {
         let broken = Settings::load(|_| Some("??".into()));
         let text = || "??".to_string();
-        let (custom_ports, telegram_token, telegram_to) = (text(), text(), text());
-        let expected =
-            Settings { custom_ports, telegram_token, telegram_to, ..Settings::default() };
+        let expected = Settings {
+            custom_ports: text(),
+            telegram_token: text(),
+            telegram_to: text(),
+            update_known: text(),
+            update_skip: text(),
+            update_notes: text(),
+            version: text(),
+            ..Settings::default()
+        };
         assert_eq!(broken, expected);
         assert_eq!(Settings::load(|_| Some("999999999".into())).per_host, 32);
     }

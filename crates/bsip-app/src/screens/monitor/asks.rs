@@ -163,7 +163,13 @@ pub fn point(ui: &mut Ui, icon: Icon, title: &str, text: &str) {
 }
 
 /// A title with a line below it.
-fn head(ui: &mut Ui, icon: Icon, colors: (Color32, Color32), title: &str, about: &str) {
+pub(in crate::screens) fn head(
+    ui: &mut Ui,
+    icon: Icon,
+    colors: (Color32, Color32),
+    title: &str,
+    about: &str,
+) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         let (tile, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
@@ -176,7 +182,7 @@ fn head(ui: &mut Ui, icon: Icon, colors: (Color32, Color32), title: &str, about:
     });
 }
 
-fn named(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+pub(in crate::screens) fn named(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         theme::field_label(ui, label);

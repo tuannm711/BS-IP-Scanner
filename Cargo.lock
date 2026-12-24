@@ -378,6 +378,7 @@ dependencies = [
  "bsip-core",
  "chrono",
  "eframe",
+ "miniz_oxide 0.8.9",
  "raw-window-handle",
  "rfd",
  "windows-sys 0.59.0",

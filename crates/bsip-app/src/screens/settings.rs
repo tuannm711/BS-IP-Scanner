@@ -55,6 +55,7 @@ impl App {
                 self.service_settings(&mut columns[0]);
                 self.settings_right(&mut columns[1]);
                 self.profile_settings(&mut columns[1]);
+                self.update_settings(&mut columns[1]);
             });
         });
     }
