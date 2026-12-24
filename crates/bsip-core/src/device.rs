@@ -37,6 +37,8 @@ pub struct Device {
     /// Seconds since 1970.
     pub first_seen: i64,
     pub last_seen: i64,
+    /// When it last said what it is.
+    pub identified: Option<i64>,
 }
 
 impl Device {

@@ -4,12 +4,13 @@
 use crate::i18n::now;
 use crate::network::Network;
 use bsip_core::device::{Details, State};
+use bsip_core::identify::{observed, Clue, Field, Question};
 use bsip_core::mac::Mac;
 use bsip_core::net::Adapter;
 use bsip_core::probe::{Names, PingReply, Prober};
 use bsip_core::scan::Host;
 use bsip_core::site::{Range, Site, Vlan};
-use bsip_core::store::{Status, Store};
+use bsip_core::store::{Status, Store, StoreError};
 use bsip_core::target::{parse_targets, COMMON_PORTS};
 use std::io;
 use std::net::Ipv4Addr;
@@ -65,6 +66,40 @@ fn host_at(n: u8) -> Option<Host> {
     let names = Names { dns: Some(name).filter(|n| !n.is_empty()), ..Names::default() };
     let ping = Some(PingReply { rtt_ms: u32::from(n % 4) + 1, ttl: 64 });
     Some(Host { ip: ip(n), mac: Some(mac), arp: true, ping, tcp: None, open_ports: ports, names })
+}
+
+/// What a device says when it is asked.
+fn told(n: u8) -> Vec<Clue> {
+    use Field::*;
+    let clues: &[(Field, &str)] = match n {
+        1 => &[(WebTitle, "Vigor2927"), (Ssh, "SSH-2.0-DraySSH_2.0")],
+        2 => &[(WebTitle, "CBS350-24P")],
+        10 => &[(SmbVersion, "10.0.20348"), (SmbName, "SRV-FILE01")],
+        15 => &[
+            (UpnpMaker, "Synology"),
+            (UpnpModel, "DS923+"),
+            (UpnpSerial, "2350SBR000001"),
+            (MdnsService, "_smb._tcp"),
+        ],
+        22 => &[(SmbVersion, "10.0.19041")],
+        24 => &[(SmbVersion, "10.0.22621")],
+        34 => &[
+            (OnvifName, "HIKVISION DS-2CD2143G2-I"),
+            (OnvifHardware, "DS-2CD2143G2-I"),
+            (WsdType, "dn:NetworkVideoTransmitter"),
+        ],
+        50 => &[(IppModel, "HP LaserJet M404dn"), (WebTitle, "HP LaserJet M404dn")],
+        63 => &[(UpnpMaker, "Ubiquiti"), (UpnpModel, "U6-Lite")],
+        88 => &[(WebTitle, "TL-WA1201")],
+        77 | 96 | 109 => &[],
+        120 => &[
+            (UpnpMaker, "Samsung Electronics"),
+            (UpnpModel, "QA55Q60"),
+            (UpnpType, "urn:samsung.com:device:RemoteControlReceiver:1"),
+        ],
+        _ => &[(SmbVersion, "10.0.22621")],
+    };
+    clues.iter().filter_map(|(field, text)| Clue::new(*field, text)).collect()
 }
 
 fn is_online(n: u8) -> bool {
@@ -130,6 +165,12 @@ impl Prober for Demo {
         self.wait(400);
         host_at(ip.octets()[3]).map(|h| h.names).unwrap_or_default()
     }
+
+    fn ask(&self, ip: Ipv4Addr, question: &Question, _: Duration) -> Vec<Clue> {
+        self.wait(300);
+        // Every device is asked this one.
+        if *question == Question::Mdns { told(ip.octets()[3]) } else { vec![] }
+    }
 }
 
 /// `BSIP_DEMO=1` opens a filled office, `new` an empty app, `elsewhere` the wrong place.
@@ -187,7 +228,14 @@ fn fill(path: &Path) -> bsip_core::store::Result<()> {
     let scan = |store: &mut Store, hosts: Vec<Host>, time| {
         let id = store.begin_scan(office, &targets, &COMMON_PORTS, time)?;
         store.save_hosts(id, &hosts)?;
-        store.finish_scan(id, Status::Complete, time + 31)
+        let summary = store.finish_scan(id, Status::Complete, time + 31)?;
+        let clues = store.scan_hosts(id)?.into_iter().filter_map(|(host, device)| {
+            let mut clues = observed(&host, host.ip == ip(1));
+            clues.extend(told(host.ip.octets()[3]));
+            Some((device?, clues))
+        });
+        store.save_clues(&clues.collect::<Vec<_>>(), time + 31)?;
+        Ok::<_, StoreError>(summary)
     };
     let day = 86_400;
     let all = |take: &dyn Fn(u8) -> bool| -> Vec<Host> {

@@ -7,6 +7,7 @@ use eframe::egui::{
     Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType,
 };
 use bsip_core::device::State;
+use bsip_core::identify::Confidence;
 use std::sync::RwLock;
 
 pub const CONTROL_H: f32 = 32.0;
@@ -771,10 +772,18 @@ impl RowUi<'_> {
         text(self.ui.painter(), at, w, value, font, color);
     }
 
-    pub fn icon_text(&self, column: usize, ic: Icon, value: &str, color: Color32) {
+    /// A type with its icon, and at the right how sure it is.
+    pub fn kind(&self, column: usize, ic: Icon, value: &str, sure: Option<Confidence>) {
         let (at, w) = self.cell(column);
-        icon(self.ui.painter(), ic, at + vec2(8.0, 0.0), 16.0, pal().text2);
-        text(self.ui.painter(), at + vec2(24.0, 0.0), w - 24.0, value, regular(13.0), color);
+        let painter = self.ui.painter();
+        let p = pal();
+        icon(painter, ic, at + vec2(8.0, 0.0), 16.0, p.text2);
+        let color = if sure.is_some() { p.text } else { p.text2 };
+        let room = w - if sure.is_some() { 24.0 + BARS_W + 6.0 } else { 24.0 };
+        text(painter, at + vec2(24.0, 0.0), room, value, regular(13.0), color);
+        if let Some(sure) = sure {
+            bars(painter, at + vec2(w - BARS_W, 0.0), sure);
+        }
     }
 
     pub fn badge(&self, column: usize, label: &str, tone: Tone) {
@@ -840,16 +849,49 @@ pub fn table<K: std::hash::Hash>(
 
 /// A line of the details: what it is on the left, the value on the right.
 pub fn fact(ui: &mut Ui, name: &str, value: &str, is_code: bool) {
+    fact_with(ui, name, value, is_code, 0.0);
+}
+
+/// A fact with free room at the right of its value. Returns where that room starts.
+pub fn fact_with(ui: &mut Ui, name: &str, value: &str, is_code: bool, free: f32) -> Pos2 {
     let p = pal();
     let size = vec2(ui.available_width(), 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let left = rect.left_center();
     text(ui.painter(), left, 104.0, name, regular(13.0), p.text2);
     let font = if is_code { mono(12.5) } else { semi(13.0) };
-    let painted = text(ui.painter(), left + vec2(116.0, 0.0), size.x - 116.0, value, font, p.text);
-    if painted.width() > size.x - 130.0 {
+    let room = size.x - 116.0 - free;
+    let painted = text(ui.painter(), left + vec2(116.0, 0.0), room, value, font, p.text);
+    if painted.width() > room - 14.0 {
         response.on_hover_text(value);
     }
+    pos2(painted.right() + 12.0, left.y)
+}
+
+const BARS_W: f32 = 13.0;
+
+/// Three bars that show how sure something is.
+fn bars(painter: &Painter, left_center: Pos2, sure: Confidence) {
+    let full = 1 + sure as usize;
+    let bottom = left_center.y + 5.5;
+    for (i, height) in [5.0, 8.0, 11.0].into_iter().enumerate() {
+        let x = left_center.x + 5.0 * i as f32;
+        let bar = Rect::from_min_max(pos2(x, bottom - height), pos2(x + 3.0, bottom));
+        let color = if i < full { pal().accent } else { pal().border_strong };
+        painter.rect_filled(bar, CornerRadius::same(1), color);
+    }
+}
+
+/// The bars with their meaning in words.
+pub fn sureness(ui: &Ui, left_center: Pos2, sure: Confidence, words: &str) {
+    bars(ui.painter(), left_center, sure);
+    let at = left_center + vec2(BARS_W + 6.0, 0.0);
+    text(ui.painter(), at, 100.0, words, regular(12.0), pal().text2);
+}
+
+/// The room that [`sureness`] needs.
+pub fn sureness_width(ui: &Ui, words: &str) -> f32 {
+    BARS_W + 6.0 + width_of(ui, words, regular(12.0))
 }
 
 #[cfg(test)]

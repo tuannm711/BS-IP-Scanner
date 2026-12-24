@@ -1,3 +1,4 @@
+use bsip_core::identify::{Clue, Field, Heard, Question, Told};
 use bsip_core::mac::Mac;
 use bsip_core::probe::{Names, PingReply, Prober};
 use bsip_core::scan::{run, Phase, ScanEvent, ScanOptions, ScanReport, StopFlag};
@@ -186,4 +187,107 @@ fn stop_also_ends_the_search_for_hosts() {
     let (tx, _rx) = channel();
     let report = run(&ScanOptions::new((1..=50).map(ip).collect(), vec![]), &net, &stop, &tx);
     assert!(report.stopped && report.hosts.is_empty());
+}
+
+/// Answers every question and remembers what was asked.
+#[derive(Default)]
+struct Talker {
+    net: Fake,
+    asked: Mutex<Vec<(Ipv4Addr, Question)>>,
+    stop_after: Option<StopFlag>,
+}
+
+impl Prober for Talker {
+    fn is_on_link(&self, ip: Ipv4Addr) -> bool {
+        self.net.is_on_link(ip)
+    }
+    fn arp(&self, ip: Ipv4Addr) -> Option<Mac> {
+        self.net.arp(ip)
+    }
+    fn ping(&self, ip: Ipv4Addr, timeout: Duration) -> Option<PingReply> {
+        self.net.ping(ip, timeout)
+    }
+    fn connects(&self, ip: Ipv4Addr, port: u16, timeout: Duration) -> bool {
+        self.net.connects(ip, port, timeout)
+    }
+    fn names(&self, ip: Ipv4Addr, timeout: Duration) -> Names {
+        self.net.names(ip, timeout)
+    }
+    fn ask_all(&self, hosts: &[Ipv4Addr], _: Duration) -> Told {
+        let clue = Clue::new(Field::WsdType, "wsdp:Device").unwrap();
+        let page = |port| Heard::Upnp { port, path: "/d.xml".into() };
+        let answers = [Heard::Clue(clue), page(5000), page(5000), page(9100)];
+        answers.map(|answer| (hosts[0], answer)).to_vec()
+    }
+    fn ask(&self, ip: Ipv4Addr, question: &Question, _: Duration) -> Vec<Clue> {
+        self.asked.lock().unwrap().push((ip, question.clone()));
+        if let Some(stop) = &self.stop_after {
+            stop.stop();
+        }
+        Clue::new(Field::MdnsModel, "X").into_iter().collect()
+    }
+}
+
+fn talker() -> Talker {
+    let net = Fake {
+        macs: HashMap::from([(ip(1), mac(1)), (ip(2), mac(2))]),
+        open: vec![(ip(1), 80), (ip(1), 9100), (ip(2), 22)],
+        ..Fake::default()
+    };
+    Talker { net, ..Talker::default() }
+}
+
+#[test]
+fn hosts_are_asked_what_their_ports_allow() {
+    let net = talker();
+    let mut o = ScanOptions::new(vec![ip(1), ip(2)], vec![22, 80, 9100]);
+    let (tx, rx) = channel();
+    let report = run(&o, &net, &StopFlag::default(), &tx);
+    drop(tx);
+    let asked = std::mem::take(&mut *net.asked.lock().unwrap());
+    let of = |d: u8| asked.iter().filter(|(i, _)| *i == ip(d)).map(|(_, q)| q).collect::<Vec<_>>();
+    assert_eq!(of(1).len(), 3);
+    for question in [
+        Question::Mdns,
+        Question::Web { port: 80 },
+        Question::Upnp { port: 5000, path: "/d.xml".into() },
+    ] {
+        assert!(of(1).contains(&&question), "{question:?}");
+    }
+    assert_eq!(of(2).len(), 2);
+    assert_eq!(report.clues[&ip(1)].len(), 2, "without repeats");
+    let events: Vec<ScanEvent> = rx.into_iter().collect();
+    assert!(events.contains(&ScanEvent::Identified(ip(2), report.clues[&ip(2)].clone())));
+    let progress = ScanEvent::Progress { phase: Phase::Identify, done: 2, total: 2 };
+    assert!(events.contains(&progress));
+
+    // A host that did not change is left alone; one with another port is asked again.
+    o.known = report.hosts.clone();
+    o.known[1].open_ports = vec![22, 80];
+    let (tx, _rx) = channel();
+    let again = run(&o, &net, &StopFlag::default(), &tx);
+    assert_eq!(again.clues.keys().collect::<Vec<_>>(), [&ip(2)]);
+
+    // Without ports nothing looks different, so nobody is asked.
+    let all = std::mem::replace(&mut o.known, report.hosts.clone());
+    let ports = std::mem::take(&mut o.ports);
+    assert!(run(&o, &net, &StopFlag::default(), &tx).clues.is_empty());
+    (o.known, o.ports) = (all, ports);
+
+    net.asked.lock().unwrap().clear();
+    o.identify = false;
+    assert!(run(&o, &net, &StopFlag::default(), &tx).clues.is_empty());
+    assert!(net.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_stop_ends_the_questions() {
+    let stop = StopFlag::default();
+    let net = Talker { stop_after: Some(stop.clone()), ..talker() };
+    let mut o = ScanOptions::new(vec![ip(1), ip(2)], vec![22, 80]).gentle();
+    (o.port_workers, o.per_host) = (1, 1);
+    let (tx, _rx) = channel();
+    let report = run(&o, &net, &stop, &tx);
+    assert!(report.stopped && report.clues.is_empty(), "half an answer is none");
+    assert_eq!((report.hosts.len(), net.asked.lock().unwrap().len()), (2, 1));
 }

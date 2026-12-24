@@ -1,5 +1,6 @@
 use bsip_core::device::{Details, State};
 use bsip_core::findings::Kind;
+use bsip_core::identify::{Clue, Field};
 use bsip_core::mac::Mac;
 use bsip_core::probe::{Names, PingReply};
 use bsip_core::scan::Host;
@@ -373,4 +374,53 @@ fn numbers_of_every_site() {
     let numbers = store.site_numbers().unwrap();
     assert_eq!((numbers[&a].devices, numbers[&a].scans, numbers[&a].last_scan), (2, 2, Some(700)));
     assert_eq!((numbers[&b].devices, numbers[&b].scans, numbers[&b].last_scan), (0, 0, None));
+}
+
+fn clue(field: Field, text: &str) -> Clue {
+    Clue::new(field, text).unwrap()
+}
+
+#[test]
+fn what_a_device_said_is_kept_until_it_says_more() {
+    let dir = Folder::new("clues");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    scan(&mut store, site, &[host(5, Some(5))], 100);
+    let id = store.devices(site).unwrap()[0].id;
+    assert_eq!(store.devices(site).unwrap()[0].identified, None);
+
+    let title = clue(Field::WebTitle, "TL-WA1201");
+    let port = |n: &str| clue(Field::Port, n);
+    store.save_clues(&[(id, vec![title.clone(), port("80"), port("80")])], 200).unwrap();
+    assert_eq!(store.clues(site).unwrap()[&id], [title.clone(), port("80")]);
+    assert_eq!(store.devices(site).unwrap()[0].identified, Some(200));
+
+    // Silent this time: only what the scan saw is replaced.
+    store.save_clues(&[(id, vec![port("22")]), (999, vec![port("1")])], 300).unwrap();
+    assert_eq!(store.clues(site).unwrap()[&id], [title, port("22")]);
+    assert_eq!(store.devices(site).unwrap()[0].identified, Some(200));
+
+    let ssh = clue(Field::Ssh, "SSH-2.0-x");
+    store.save_clues(&[(id, vec![ssh.clone()])], 400).unwrap();
+    assert_eq!(store.clues(site).unwrap()[&id], [ssh]);
+    store.delete_site(site).unwrap();
+    assert!(store.clues(site).unwrap().is_empty());
+}
+
+#[test]
+fn a_file_of_the_first_version_is_brought_up_to_date() {
+    let dir = Folder::new("version1");
+    let path = dir.0.join("bs-ip-scanner.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../src/store/schema1.sql")).unwrap();
+    db.execute_batch(
+        "PRAGMA user_version = 1;
+         INSERT INTO site VALUES (1, 'A', '', NULL, NULL);
+         INSERT INTO device (site_id, ip, first_seen, last_seen) VALUES (1, 5, 6, 7);",
+    )
+    .unwrap();
+    drop(db);
+    let devices = dir.open().devices(1).unwrap();
+    assert_eq!((devices[0].last_seen, devices[0].identified), (7, None));
+    assert!(dir.0.join("bs-ip-scanner.v1.bak").exists());
 }

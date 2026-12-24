@@ -1,5 +1,6 @@
-//! Runs one scan: find hosts, try ports, ask for names.
+//! Runs one scan: find hosts, try ports, ask for names, ask what they are.
 
+use crate::identify::{questions, Clue, Heard, Question};
 use crate::mac::Mac;
 use crate::probe::{Names, PingReply, Prober};
 use std::collections::BTreeMap;
@@ -28,6 +29,11 @@ pub struct ScanOptions {
     pub tcp_timeout: Duration,
     pub name_timeout: Duration,
     pub tcp_fallback: bool,
+    pub identify: bool,
+    /// Hosts that were identified lately. They are asked again only when something changed.
+    pub known: Vec<Host>,
+    /// For one question to one host.
+    pub ask_timeout: Duration,
 }
 
 impl ScanOptions {
@@ -45,6 +51,9 @@ impl ScanOptions {
             tcp_timeout: Duration::from_millis(500),
             name_timeout: Duration::from_secs(1),
             tcp_fallback: false,
+            identify: true,
+            known: vec![],
+            ask_timeout: Duration::from_secs(3),
         }
     }
 
@@ -88,6 +97,7 @@ pub enum Phase {
     Discovery,
     Ports,
     Names,
+    Identify,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,14 +107,20 @@ pub enum ScanEvent {
     Found(Host),
     PortOpen(Ipv4Addr, u16),
     Named(Ipv4Addr, Names),
+    /// Everything the host said about itself.
+    Identified(Ipv4Addr, Vec<Clue>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanReport {
     pub hosts: Vec<Host>,
+    /// What the hosts said that were asked.
+    pub clues: Clues,
     /// The user ended the scan, so missing hosts and ports mean nothing.
     pub stopped: bool,
 }
+
+pub type Clues = BTreeMap<Ipv4Addr, Vec<Clue>>;
 
 /// Calls `work` for every item on up to `workers` threads until done or stopped.
 fn pool<T: Sync>(workers: usize, items: &[T], stop: &StopFlag, work: impl Fn(&T) + Sync) {
@@ -183,6 +199,63 @@ fn discover(
     })
 }
 
+/// True when nothing changed that could make another device of it. Only ports that this scan
+/// tried are compared: a scan without ports must not ask everybody again and learn less.
+fn is_same(known: &Host, now: &Host, tried: &[u16]) -> bool {
+    let ports: Vec<_> = known.open_ports.iter().filter(|p| tried.contains(p)).collect();
+    (known.ip, known.mac, &known.names) == (now.ip, now.mac, &now.names)
+        && ports.into_iter().eq(&now.open_ports)
+}
+
+/// Asks hosts what they are. A host that is cut off by a stop is left out.
+pub fn identify(
+    o: &ScanOptions,
+    hosts: &[Host],
+    prober: &dyn Prober,
+    stop: &StopFlag,
+    events: &Sender<ScanEvent>,
+) -> Clues {
+    let progress = Progress::new(Phase::Identify, hosts.len(), events);
+    if hosts.is_empty() || stop.is_set() {
+        return Clues::new();
+    }
+    let all: Vec<Ipv4Addr> = hosts.iter().map(|h| h.ip).collect();
+    let mut heard: Clues = Clues::new();
+    let mut pages: BTreeMap<Ipv4Addr, Vec<(u16, String)>> = BTreeMap::new();
+    for (ip, answer) in prober.ask_all(&all, o.ask_timeout) {
+        match answer {
+            Heard::Clue(clue) => heard.entry(ip).or_default().push(clue),
+            Heard::Upnp { port, path } => {
+                let pages = pages.entry(ip).or_default();
+                if pages.len() < 4 && !pages.contains(&(port, path.clone())) {
+                    pages.push((port, path));
+                }
+            }
+        }
+    }
+    let out = Mutex::new(Clues::new());
+    let per_host = o.per_host.max(1);
+    pool((o.port_workers / per_host).max(1), hosts, stop, |host| {
+        let pages = pages.get(&host.ip).cloned().unwrap_or_default();
+        let questions: Vec<Question> = questions(&host.open_ports, pages);
+        let clues = Mutex::new(heard.get(&host.ip).cloned().unwrap_or_default());
+        pool(per_host, &questions, stop, |question| {
+            let answer = prober.ask(host.ip, question, o.ask_timeout);
+            clues.lock().unwrap().extend(answer);
+        });
+        if stop.is_set() {
+            return;
+        }
+        let mut clues = clues.into_inner().unwrap();
+        clues.sort();
+        clues.dedup();
+        let _ = events.send(ScanEvent::Identified(host.ip, clues.clone()));
+        out.lock().unwrap().insert(host.ip, clues);
+        progress.step();
+    });
+    out.into_inner().unwrap()
+}
+
 /// Runs the whole scan on the calling thread and its workers. Events arrive while it runs; it is
 /// fine when nobody listens.
 pub fn run(
@@ -235,5 +308,11 @@ pub fn run(
     for host in &mut hosts {
         host.open_ports.sort_unstable();
     }
-    ScanReport { hosts, stopped: stop.is_set() }
+    let mut clues = Clues::new();
+    if o.identify {
+        let unknown = |h: &&Host| !o.known.iter().any(|k| is_same(k, h, &o.ports));
+        let new: Vec<Host> = hosts.iter().filter(unknown).cloned().collect();
+        clues = identify(o, &new, prober, stop, events);
+    }
+    ScanReport { hosts, clues, stopped: stop.is_set() }
 }

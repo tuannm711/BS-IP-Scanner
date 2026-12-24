@@ -1,13 +1,31 @@
 //! What the tables and the address map show, worked out from the saved data and a running scan.
 
 use bsip_core::device::{Device, State};
+use bsip_core::identify::Identity;
 use bsip_core::identity::{Index, Match};
 use bsip_core::mac::Mac;
 use bsip_core::oui;
 use bsip_core::scan::Host;
 use bsip_core::store::Sighting;
+use crate::screens::about::{found_text, kind_text};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::Ipv4Addr;
+use std::sync::Arc;
+
+/// What devices and, while a scan runs, addresses are.
+#[derive(Debug, Clone, Default)]
+pub struct Identities {
+    pub by_device: HashMap<i64, Arc<Identity>>,
+    pub by_ip: BTreeMap<Ipv4Addr, Arc<Identity>>,
+}
+
+impl Identities {
+    /// What was just found out comes first.
+    fn of(&self, device: Option<i64>, ip: Option<Ipv4Addr>) -> Arc<Identity> {
+        let now = ip.and_then(|ip| self.by_ip.get(&ip));
+        now.or(device.and_then(|id| self.by_device.get(&id))).cloned().unwrap_or_default()
+    }
+}
 
 /// One device or, while a scan runs, one host that is not a known device yet.
 #[derive(Debug, Clone)]
@@ -22,6 +40,7 @@ pub struct Row {
     pub first_seen: i64,
     pub last_seen: i64,
     pub host: Option<Host>,
+    pub identity: Arc<Identity>,
 }
 
 impl Row {
@@ -35,6 +54,13 @@ impl Row {
             return true;
         }
         let vendor = self.mac.and_then(oui::vendor).unwrap_or_default();
+        let Identity { kind, vendor: maker, model, system, .. } = &*self.identity;
+        let said = [maker, model, system].into_iter().flatten();
+        let has = |text: &str| text.to_lowercase().contains(&search);
+        let kind = kind.is_some().then(|| kind_text(&self.identity));
+        if said.map(found_text).chain(kind).any(|t| has(&t)) {
+            return true;
+        }
         self.ip.to_string().contains(&search)
             || self.name.as_ref().is_some_and(|n| n.to_lowercase().contains(&search))
             || self.mac.is_some_and(|m| m.to_string().to_lowercase().contains(&search))
@@ -65,7 +91,7 @@ pub fn live_sightings(
 }
 
 /// Every known device once per address it was seen at, and every new host, by IP.
-pub fn rows(devices: &[Device], picture: &[Sighting]) -> Vec<Row> {
+pub fn rows(devices: &[Device], picture: &[Sighting], identities: &Identities) -> Vec<Row> {
     let by_id: HashMap<i64, &Device> = devices.iter().map(|d| (d.id, d)).collect();
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(devices.len());
@@ -83,6 +109,7 @@ pub fn rows(devices: &[Device], picture: &[Sighting]) -> Vec<Row> {
             first_seen: device.map_or(s.time, |d| d.first_seen),
             last_seen: s.time,
             host: Some(s.host.clone()),
+            identity: identities.of(s.device, Some(s.host.ip)),
         });
     }
     for d in devices.iter().filter(|d| !seen.contains(&d.id)) {
@@ -96,6 +123,7 @@ pub fn rows(devices: &[Device], picture: &[Sighting]) -> Vec<Row> {
             first_seen: d.first_seen,
             last_seen: d.last_seen,
             host: None,
+            identity: identities.of(Some(d.id), None),
         });
     }
     out.sort_by_key(|r| (r.ip, !r.online));
@@ -165,6 +193,7 @@ pub fn blocks(targets: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
 mod tests {
     use super::*;
     use bsip_core::device::Details;
+    use bsip_core::identify::{conclude, Clue, Field};
     use bsip_core::probe::Names;
     use bsip_core::target::parse_targets;
 
@@ -184,6 +213,7 @@ mod tests {
             details: Details::default(),
             first_seen: 1,
             last_seen: 2,
+            identified: None,
         }
     }
     fn host(n: u8, m: Option<u8>) -> Host {
@@ -197,7 +227,11 @@ mod tests {
         let devices = [device(1, 1, State::Approved), device(2, 2, State::NotAllowed)];
         // Device 2 answers at .9 now, and .5 is new.
         let hosts = [host(5, Some(5)), host(9, Some(2))].map(|h| (h.ip, h));
-        let rows = rows(&devices, &live_sightings(&devices, &BTreeMap::from(hosts), 50));
+        let rows = rows(
+            &devices,
+            &live_sightings(&devices, &BTreeMap::from(hosts), 50),
+            &Identities::default(),
+        );
         let short: Vec<_> =
             rows.iter().map(|r| (r.ip, r.device, r.online, r.state, r.last_seen)).collect();
         assert_eq!(
@@ -215,10 +249,18 @@ mod tests {
 
     #[test]
     fn search_finds_parts_of_everything() {
-        let row = &rows(&[device(1, 34, State::Unknown)], &[])[0];
-        for text in ["", " .34 ", "pc-3", "1d:aa", "draytek"] {
+        let clues = [("TL-WA1201", Field::WebTitle), ("SSH-2.0-dropbear", Field::Ssh)];
+        let clues = clues.map(|(text, field)| Clue::new(field, text).unwrap());
+        let mut identities = Identities::default();
+        identities.by_device.insert(1, Arc::new(conclude(&clues)));
+        let row = &rows(&[device(1, 34, State::Unknown)], &[], &identities)[0];
+        for text in ["", " .34 ", "pc-3", "1d:aa", "draytek", "wa1201", "linux", "tp-link"] {
             assert!(row.matches(text), "{text}");
         }
+        // What the running scan says about an address is newer.
+        identities.by_ip.insert(ip(34), Arc::default());
+        let seen = live_sightings(&[], &BTreeMap::from([(ip(34), host(34, None))]), 9);
+        assert!(!rows(&[], &seen, &identities)[0].matches("linux"));
         assert!(!row.matches("camera"));
     }
 
@@ -231,7 +273,7 @@ mod tests {
             Device { ip: ip(1), ..device(3, 3, State::Unknown) },
         ];
         let picture = live_sightings(&devices, &BTreeMap::from([(ip(1), host(1, Some(1)))]), 9);
-        let rows = rows(&devices, &picture);
+        let rows = rows(&devices, &picture, &Identities::default());
         let map = block(ip(77), &targets, &rows);
         assert_eq!(map.len(), 256);
         assert_eq!(map[0].0, Cell::Outside);

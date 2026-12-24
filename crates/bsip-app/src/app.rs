@@ -1,13 +1,14 @@
 //! The state of the window and what is around the screens: sidebar, top bar, messages.
 
 use crate::i18n::{self, now, tr};
-use crate::model::{self, Row};
+use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection, Network};
 use crate::screens::{devices, dialogs, scan, sites, start};
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
 use crate::worker::{End, Live, Msg, SiteData, Worker};
 use crate::{icons, titlebar, trf, DATA_FILE, NAME};
+use bsip_core::identify::Identity;
 use bsip_core::scan::{Host, Phase, ScanOptions, StopFlag};
 use bsip_core::site::{Presence, Range, Site, Vlan};
 use bsip_core::target::is_internal;
@@ -15,7 +16,7 @@ use bsip_core::store::{SiteNumbers, StoreError, Summary};
 use eframe::egui::{
     self, pos2, vec2, Align2, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Ui,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -57,6 +58,8 @@ pub struct Ended {
 pub struct Wanted {
     pub site: i64,
     pub options: ScanOptions,
+    /// Only ask these devices once more what they are.
+    pub again: Vec<(i64, Host)>,
 }
 
 pub enum Dialog {
@@ -105,6 +108,10 @@ pub struct App {
     pub connections: Option<Vec<Connection>>,
     pub screen: Screen,
     pub running: Option<Running>,
+    /// Chosen devices are being asked again.
+    pub identifying: bool,
+    /// What the last scan found out, until it is saved.
+    found: BTreeMap<Ipv4Addr, Arc<Identity>>,
     pub ended: Option<Ended>,
     pub wanted: Option<Wanted>,
     pub close_now: bool,
@@ -170,6 +177,8 @@ impl App {
             connections: None,
             screen: Screen::Scan,
             running: None,
+            identifying: false,
+            found: BTreeMap::new(),
             ended: None,
             wanted: None,
             close_now: false,
@@ -201,6 +210,9 @@ impl App {
     pub fn open_site(&mut self, id: i64) {
         self.settings.site = id;
         self.data = SiteData::default();
+        if self.running.is_none() {
+            self.found.clear();
+        }
         self.ended = None;
         self.scan_ui = Default::default();
         self.devices_ui = Default::default();
@@ -223,7 +235,7 @@ impl App {
     pub fn scan(&mut self, targets: Vec<Ipv4Addr>) {
         let public = targets.iter().any(|ip| !is_internal(*ip));
         let options = self.settings.scan_options(targets);
-        let wanted = Wanted { site: self.settings.site, options };
+        let wanted = Wanted { site: self.settings.site, options, again: vec![] };
         if public {
             self.dialog = Some(Dialog::Public { wanted, allowed: false });
         } else {
@@ -233,13 +245,40 @@ impl App {
 
     /// Asks which network this is, and scans when it is the right one.
     pub fn request_scan(&mut self, wanted: Wanted) {
+        if self.identifying {
+            let text = tr("Đang nhận diện lại, xin chờ một chút.", "Please wait a moment.");
+            self.toast(text, Tone::Neutral);
+            return;
+        }
         if self.running.is_none() && self.wanted.is_none() {
             self.wanted = Some(wanted);
             self.worker.read_connections();
         }
     }
 
+    /// Asks devices that are online once more what they are.
+    pub fn identify_again(&mut self, devices: &HashSet<i64>) {
+        let chosen = self.rows.iter().filter(|r| r.device.is_some_and(|d| devices.contains(&d)));
+        let again: Vec<_> = chosen.filter_map(|r| Some((r.device?, r.host.clone()?))).collect();
+        if again.is_empty() {
+            let text = tr("Các thiết bị đã chọn đang tắt.", "The chosen devices are offline.");
+            self.toast(text, Tone::Neutral);
+            return;
+        }
+        let options = self.settings.scan_options(vec![]);
+        self.request_scan(Wanted { site: self.settings.site, options, again });
+    }
+
     pub fn start_scan(&mut self, wanted: Wanted) {
+        if !wanted.again.is_empty() {
+            self.identifying = true;
+            let count = wanted.again.len();
+            let text = trf!("Đang nhận diện lại {} thiết bị", "Asking {} devices again", count);
+            self.toast(text, Tone::Neutral);
+            self.worker.identify(wanted.site, wanted.options, wanted.again);
+            return;
+        }
+        self.found.clear();
         let total = wanted.options.targets.len();
         self.running = Some(Running {
             site: wanted.site,
@@ -278,8 +317,21 @@ impl App {
                 Msg::Data(_) => {}
                 Msg::Connections(answer) => self.got_connections(answer),
                 Msg::Live(live) => self.got_live(live),
+                Msg::Identified { asked, answered } => {
+                    self.identifying = false;
+                    let text = trf!(
+                        "Đã hỏi lại {} thiết bị, {} thiết bị trả lời",
+                        "Asked {} devices again, {} answered",
+                        asked,
+                        answered
+                    );
+                    self.toast(text, if answered > 0 { Tone::Good } else { Tone::Neutral });
+                }
                 Msg::Ended { site, end, saved, seconds } => {
                     let running = self.running.take();
+                    if saved.is_ok() || site != self.settings.site {
+                        self.found.clear();
+                    }
                     if site == self.settings.site {
                         // What could not be saved stays visible.
                         if let (Err(_), Some(r)) = (&saved, running) {
@@ -302,6 +354,10 @@ impl App {
     fn got_live(&mut self, live: Live) {
         let Some(running) = &mut self.running else { return };
         (running.phase, running.done, running.total) = (live.phase, live.done, live.total);
+        if !live.identities.is_empty() {
+            self.found.extend(live.identities);
+            self.rows_old = true;
+        }
         if !live.hosts.is_empty() {
             running.hosts.extend(live.hosts.into_iter().map(|h| (h.ip, h)));
             self.rows_old = true;
@@ -449,12 +505,17 @@ impl App {
             return;
         }
         let live = self.running.as_ref().filter(|r| r.site == self.settings.site);
+        let shown = live.is_some() || self.running.is_none();
+        let identities = Identities {
+            by_device: self.data.identities.clone(),
+            by_ip: if shown { self.found.clone() } else { BTreeMap::new() },
+        };
         self.rows = match live {
             Some(r) => {
                 let seen = model::live_sightings(&self.data.devices, &r.hosts, now());
-                model::rows(&self.data.devices, &seen)
+                model::rows(&self.data.devices, &seen, &identities)
             }
-            None => model::rows(&self.data.devices, &self.data.picture),
+            None => model::rows(&self.data.devices, &self.data.picture, &identities),
         };
     }
 
@@ -906,7 +967,7 @@ mod tests {
         let (text, title, typed) = (String::new(), String::new(), String::new());
         let all = [
             Dialog::Ports { text },
-            Dialog::Public { wanted: Wanted { site, options }, allowed: false },
+            Dialog::Public { wanted: Wanted { site, options, again: vec![] }, allowed: false },
             Dialog::Range { index: Some(0), range: Range::default() },
             Dialog::Vlan { index: None, number: "20".into(), vlan: Vlan::default() },
             Dialog::DeleteSite { site, typed },
@@ -990,6 +1051,32 @@ mod tests {
     }
 
     #[test]
+    fn devices_are_named_and_can_be_asked_again() {
+        let mut t = Test::new("identify", false);
+        t.wait(|a| a.connections.is_some());
+        t.app().scan_clicked();
+        t.wait(|a| a.running.is_some());
+        t.wait(|a| a.running.is_none() && a.ended.is_some() && !a.rows.is_empty());
+        let has = |t: &mut Test, text: &str| t.frame().iter().any(|x| x.contains(text));
+        t.app().scan_ui.choose([192, 168, 1, 88].into());
+        for text in ["TP-Link", "TL-WA1201", "Access point", "Likely"] {
+            assert!(has(&mut t, text), "{text}");
+        }
+        let devices: HashSet<i64> = t.app().rows.iter().take(3).filter_map(|r| r.device).collect();
+        t.app().identify_again(&devices);
+        // The first frame asks which network this is.
+        t.wait(|a| a.identifying);
+        t.app().scan_clicked();
+        t.wait(|a| a.wanted.is_none() && !a.identifying);
+        assert!(t.app().running.is_none(), "not both at the same time");
+        assert!(has(&mut t, "Asked 3 devices again, 3 answered"));
+        // Devices that are off cannot be asked.
+        t.app().identify_again(&HashSet::new());
+        assert!(t.app().wanted.is_none());
+        assert!(has(&mut t, "The chosen devices are offline."));
+    }
+
+    #[test]
     fn after_the_last_site_is_deleted_a_new_one_can_be_made() {
         let mut t = Test::new("last", false);
         t.wait(|a| a.connections.is_some() && a.data.site != 0);
@@ -1030,6 +1117,7 @@ mod tests {
             details: Details::default(),
             first_seen: 0,
             last_seen: 0,
+            identified: None,
         };
         t.app().data.devices = ips.iter().take(5_000).enumerate().map(device).collect();
         t.app().rows_old = true;

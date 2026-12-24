@@ -1,5 +1,9 @@
 //! Questions to the network through the Windows API. Needs no administrator rights.
 
+mod ask;
+mod http;
+
+use crate::identify::{Clue, Question, Told};
 use crate::mac::Mac;
 use crate::net::{dns_server_for, Adapter};
 use crate::probe::{Names, PingReply, Prober};
@@ -204,5 +208,13 @@ impl Prober for WindowsProber {
                 netbios_mac,
             }
         })
+    }
+
+    fn ask_all(&self, hosts: &[Ipv4Addr], timeout: Duration) -> Told {
+        ask::ask_all(&self.adapters, hosts, timeout)
+    }
+
+    fn ask(&self, ip: Ipv4Addr, question: &Question, timeout: Duration) -> Vec<Clue> {
+        ask::ask(ip, question, timeout)
     }
 }

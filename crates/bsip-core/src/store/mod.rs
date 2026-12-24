@@ -1,5 +1,6 @@
 //! Everything the app remembers, in one SQLite file. Use one [`Store`] on one thread.
 
+mod clues;
 mod devices;
 mod scans;
 mod sites;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 /// One entry per schema version. Never change an entry that was released; add a new one.
-const MIGRATIONS: &[&str] = &[include_str!("schema1.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema1.sql"), include_str!("schema2.sql")];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.
 const OLDEST_SQLITE: i32 = 3_024_000;

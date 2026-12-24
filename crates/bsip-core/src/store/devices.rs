@@ -58,6 +58,7 @@ fn device(r: &Row) -> rusqlite::Result<Device> {
         },
         first_seen: r.get("first_seen")?,
         last_seen: r.get("last_seen")?,
+        identified: r.get("identified")?,
     })
 }
 

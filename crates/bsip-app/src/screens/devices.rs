@@ -1,6 +1,7 @@
 //! The Devices screen: everything ever seen at the site, and what the user knows about it.
 
-use super::{line, menu, name_of, no_match, split, vendor_of};
+use super::about::{self, confidence_name, kind_icon, kind_text, vendor_text};
+use super::{line, menu, name_of, no_match, split};
 use crate::app::{App, Then};
 use crate::i18n::{date, now, tr, when_short};
 use crate::model::Row;
@@ -150,12 +151,12 @@ impl App {
             column(tr("Tên", "Name"), 100.0, 1.2),
         ];
         if wide {
-            columns.push(column(tr("Hãng", "Maker"), 100.0, 1.0));
+            columns.push(column(tr("Loại", "Type"), 146.0, 0.4));
         }
         columns.push(column(tr("Lần cuối", "Last seen"), 74.0, 0.1));
         columns.push(column(tr("Trạng thái", "State"), 138.0, 0.0));
         let last = columns.len() - 1;
-        let (site, now) = (self.site().cloned(), now());
+        let now = now();
         let selected = self.devices_ui.selected;
         let is_selected = |i: usize| shown[i].device == selected;
         let key = |i: usize| (shown[i].device, shown[i].ip);
@@ -186,8 +187,9 @@ impl App {
             let (name, color) = name_of(row);
             ui.text(2, name, theme::semi(13.0), color);
             if wide {
-                let vendor = vendor_of(row, site.as_ref());
-                ui.text(3, &vendor, theme::regular(13.0), p.text2);
+                let kind = row.identity.kind.as_ref();
+                let icon = kind_icon(kind.map(|k| k.value));
+                ui.kind(3, icon, &kind_text(&row.identity), kind.map(|k| k.confidence));
             }
             let seen = match row.online {
                 true => tr("Đang bật", "Online").to_string(),
@@ -239,7 +241,7 @@ impl App {
         let text = trf!("Đã chọn {} thiết bị", "{} devices chosen", checked);
         let at = bar.left_center() + vec2(14.0, 0.0);
         theme::text(ui.painter(), at, 200.0, &text, theme::semi(13.0), p.accent_dark);
-        let mut target = None;
+        let (mut target, mut again) = (None, false);
         theme::at_right(ui, bar.shrink2(vec2(14.0, 0.0)), |ui| {
             let label = trf!("Duyệt {} thiết bị", "Approve {}", checked);
             if ui.add(theme::button(Kind::Primary, &label).icon(icons::CHECK)).clicked() {
@@ -249,10 +251,15 @@ impl App {
             if ui.add(theme::button(Kind::Danger, label).icon(icons::BLOCK)).clicked() {
                 target = Some(State::NotAllowed);
             }
-            if ui.add(theme::button(Kind::Secondary, tr("Bỏ chọn", "Clear"))).clicked() {
-                self.devices_ui.checked.clear();
-            }
+            let label = tr("Nhận diện lại", "Identify again");
+            let button = theme::button(Kind::Secondary, label).icon(icons::REFRESH);
+            let free = !self.identifying && self.running.is_none();
+            again = ui.add_enabled(free, button).clicked();
         });
+        if again {
+            let devices = self.devices_ui.checked.clone();
+            self.identify_again(&devices);
+        }
         if let Some(state) = target {
             let devices = self.devices_ui.checked.drain().collect();
             self.worker.set_state(self.settings.site, devices, state);
@@ -278,7 +285,7 @@ impl App {
         };
         let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 82.0), inner.max);
         inner.max.y = foot.top() - 8.0;
-        let vendor = vendor_of(&row, self.site());
+        let vendor = vendor_text(&row, self.site());
         let saved = Form::of(&device.details);
         let typed = self.devices_ui.form.take().filter(|(id, _)| *id == device.id);
         let mut form = typed.map_or_else(|| saved.clone(), |(_, form)| form);
@@ -288,7 +295,8 @@ impl App {
             let (label, tone) = theme::state_badge(row.state);
             let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
             let tile = Rect::from_min_size(head.min, vec2(44.0, 44.0));
-            theme::icon_tile(ui.painter(), tile, icons::UNKNOWN, tone.colors());
+            let kind = row.identity.kind.as_ref();
+            theme::icon_tile(ui.painter(), tile, kind_icon(kind.map(|k| k.value)), tone.colors());
             let at = tile.right_center() + vec2(12.0, -10.0);
             let name = name_of(&row).0;
             theme::text(ui.painter(), at, width - 58.0, name, theme::semi(16.0), p.text);
@@ -302,7 +310,29 @@ impl App {
             let frame = Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(10));
             frame.inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let size = vec2(ui.available_width(), 24.0);
+                let (head, _) = ui.allocate_exact_size(size, Sense::hover());
+                let title = tr("Phần mềm nhận ra", "What the app found");
+                let at = head.left_center();
+                theme::text(ui.painter(), at, size.x, title, theme::semi(12.5), p.text);
+                if let Some(kind) = kind {
+                    let words = confidence_name(kind.confidence);
+                    let x = head.right() - theme::sureness_width(ui, words);
+                    theme::sureness(ui, pos2(x, at.y), kind.confidence, words);
+                }
+                theme::fact(ui, tr("Loại", "Type"), &kind_text(&row.identity), false);
                 theme::fact(ui, tr("Hãng", "Maker"), &vendor, false);
+                if let Some(model) = &row.identity.model {
+                    theme::fact(ui, "Model", &about::found_text(model), false);
+                }
+                if let Some(system) = &row.identity.system {
+                    let text = about::system_text(system);
+                    theme::fact(ui, tr("Hệ điều hành", "System"), &text, false);
+                }
+                if let Some(clue) = row.identity.reasons().first() {
+                    let source = about::source_name(clue.field);
+                    theme::fact(ui, tr("Nguồn", "Source"), source, false);
+                }
                 if let Some(mac) = row.mac {
                     theme::fact(ui, "MAC", &mac.to_string(), true);
                 }
