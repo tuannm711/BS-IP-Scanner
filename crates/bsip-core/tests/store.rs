@@ -199,6 +199,7 @@ fn a_scan_never_changes_what_the_user_typed() {
     scan(&mut store, site, &[named], 100);
     let details = Details {
         name: "Máy kế toán".into(),
+        kind: Some(bsip_core::identify::Kind::Server),
         owner: "Phòng kế toán".into(),
         location: "Tầng 2".into(),
         notes: "=1+1".into(),
@@ -206,6 +207,10 @@ fn a_scan_never_changes_what_the_user_typed() {
         fixed_ip: Some(ip(5)),
     };
     let id = store.devices(site).unwrap()[0].id;
+    for kind in bsip_core::identify::Kind::all().map(Some).chain([None]) {
+        store.save_details(id, &Details { kind, ..details.clone() }).unwrap();
+        assert_eq!(store.devices(site).unwrap()[0].details.kind, kind);
+    }
     store.save_details(id, &details).unwrap();
     scan(&mut store, site, &[host(5, Some(5))], 200);
     let device = store.devices(site).unwrap().remove(0);

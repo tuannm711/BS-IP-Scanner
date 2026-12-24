@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 /// One entry per schema version. Never change an entry that was released; add a new one.
-const MIGRATIONS: &[&str] = &[include_str!("schema1.sql"), include_str!("schema2.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("schema1.sql"), include_str!("schema2.sql"), include_str!("schema3.sql")];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.
 const OLDEST_SQLITE: i32 = 3_024_000;
@@ -150,6 +151,24 @@ mod tests {
         let copy = Connection::open(backup_path(&path, 1)).unwrap();
         assert_eq!(count(&copy), Ok(1));
         drop((db, copy));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn devices_of_the_second_version_are_kept() {
+        let dir = folder("second");
+        let path = dir.join("data.db");
+        let db = open_with(&path, &MIGRATIONS[..2]).unwrap();
+        db.execute_batch(
+            "INSERT INTO site (id, name, notes) VALUES (1, 'A', '');
+             INSERT INTO device (site_id, ip, name, first_seen, last_seen)
+             VALUES (1, 5, 'Door', 7, 8);",
+        )
+        .unwrap();
+        drop(db);
+        let devices = Store::open(&path).unwrap().devices(1).unwrap();
+        assert_eq!((devices[0].details.name.as_str(), devices[0].details.kind), ("Door", None));
+        assert!(backup_path(&path, 2).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

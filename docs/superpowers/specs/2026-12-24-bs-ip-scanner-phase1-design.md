@@ -321,7 +321,7 @@ State is always shown by colour **and** text.
 - Scans older than 365 days are removed (adjustable, can be off). Devices and open findings are kept.
 - Phase 1 stores no passwords. They come with customer profiles (phase 1b) and SNMP (phase 3).
 - `device_clue` (added with identification) holds what each device said, with its source; the device holds the time. Type, maker,
-  model and confidence are concluded from it when the data is read. Values typed by the user are stored apart from it, so a scan cannot overwrite them.
+  model and confidence are concluded from it when the data is read. Values typed by the user, and a type the user chose (`device.kind`), are stored apart from it, so a scan cannot overwrite them.
 - No telemetry. The app contacts only the addresses the user scans or tests, the local multicast
   groups of mDNS, SSDP and WS-Discovery, and the DNS server configured in Windows.
 

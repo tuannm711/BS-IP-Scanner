@@ -3,6 +3,7 @@
 use super::{ip, mac, maybe_ip, Result, Store};
 use crate::device::{Details, Device, State};
 use crate::findings::{Finding, Kind};
+use crate::identify;
 use rusqlite::{params, Row};
 
 /// A finding the user has not handled yet.
@@ -50,6 +51,7 @@ fn device(r: &Row) -> rusqlite::Result<Device> {
         state: state(r.get("state")?),
         details: Details {
             name: r.get("name")?,
+            kind: identify::Kind::from_code(&r.get::<_, String>("kind")?),
             owner: r.get("owner")?,
             location: r.get("location")?,
             notes: r.get("notes")?,
@@ -99,7 +101,7 @@ impl Store {
         let vlans: Vec<String> = d.allowed_vlans.iter().map(u16::to_string).collect();
         self.db.execute(
             "UPDATE device SET name = ?1, owner = ?2, location = ?3, notes = ?4,
-             allowed_vlans = ?5, fixed_ip = ?6 WHERE id = ?7",
+             allowed_vlans = ?5, fixed_ip = ?6, kind = ?7 WHERE id = ?8",
             params![
                 d.name,
                 d.owner,
@@ -107,6 +109,7 @@ impl Store {
                 d.notes,
                 vlans.join(","),
                 d.fixed_ip.map(u32::from),
+                d.kind.map_or("", identify::Kind::code),
                 device
             ],
         )?;

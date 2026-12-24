@@ -1122,6 +1122,49 @@ mod tests {
     }
 
     #[test]
+    fn a_type_the_user_chose_wins_and_stays() {
+        use bsip_core::identify::Kind;
+        let mut t = office("chosen");
+        let esp = Ipv4Addr::from([192, 168, 1, 96]);
+        let row = |a: &App| a.rows.iter().find(|r| r.ip == esp).cloned().unwrap();
+        let (id, found) = (row(t.app()).device.unwrap(), row(t.app()).kind());
+        assert!(found.is_some() && found != Some(Kind::Camera));
+        t.app().go(Screen::Devices);
+        t.app().devices_ui.selected = Some(id);
+        assert!(t.frame().iter().any(|x| x == "Let the app find out"));
+        let form = devices::Form { kind: Some(Kind::Camera), ..Default::default() };
+        t.app().devices_ui.form = Some((id, form));
+        t.frame();
+        assert!(t.app().unsaved().is_some(), "a choice alone is a change");
+        t.app().save_edits();
+        t.wait(|a| row(a).kind() == Some(Kind::Camera));
+
+        // Another scan comes to its own conclusion and leaves the choice alone.
+        let scans = t.app().data.scans.len();
+        t.app().scan_clicked();
+        t.wait(|a| a.data.scans.len() > scans && a.running.is_none());
+        let now = row(t.app());
+        assert_eq!((now.kind(), now.identity.kind.as_ref().map(|k| k.value)),
+            (Some(Kind::Camera), found));
+        t.app().scan_ui.choose(esp);
+        t.app().go(Screen::Scan);
+        t.frame();
+        let texts = t.frame();
+        for text in ["Camera", "Your choice"] {
+            assert!(texts.iter().any(|x| x == text), "{text} in {texts:?}");
+        }
+        let note = crate::screens::about::chosen_text(&now).unwrap();
+        assert!(note.contains("Smart home"), "{note}");
+        let table = t.app().device_table("Devices", &[&now]);
+        assert_eq!(table.rows[0][4..6], ["Camera", "Chosen by the user"]);
+        assert!(now.matches("camera"));
+
+        let site = t.app().settings.site;
+        t.app().worker.save_details(site, id, Details::default());
+        t.wait(|a| row(a).kind() == found);
+    }
+
+    #[test]
     fn two_scans_are_compared_on_the_screen() {
         let mut t = office("compare");
         t.app().go(Screen::Changes);

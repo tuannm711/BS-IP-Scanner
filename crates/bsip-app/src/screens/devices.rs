@@ -1,13 +1,14 @@
 //! The Devices screen: everything ever seen at the site, and what the user knows about it.
 
-use super::about::{self, confidence_name, kind_icon, kind_text, vendor_text};
+use super::about::{self, confidence_name, kind_icon, kind_name, kind_text, vendor_text};
 use super::{line, menu, name_of, no_match, split};
 use crate::app::{App, Then};
 use crate::i18n::{date, now, tr, when_short};
 use crate::model::Row;
-use crate::theme::{self, pal, Column, Kind, Tone};
+use crate::theme::{self, pal, Basis, Column, Kind, MenuItem, Tone};
 use crate::{icons, trf};
 use bsip_core::device::{Details, State};
+use bsip_core::identify::{Confidence, Kind as IdKind};
 use eframe::egui::{self, pos2, vec2, CornerRadius, Frame, Margin, Rect, Sense, Ui};
 use std::collections::HashSet;
 
@@ -35,6 +36,7 @@ impl Filter {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Form {
     pub name: String,
+    pub kind: Option<IdKind>,
     pub location: String,
     pub owner: String,
     pub vlans: String,
@@ -47,6 +49,7 @@ impl Form {
         let vlans: Vec<_> = d.allowed_vlans.iter().map(u16::to_string).collect();
         Self {
             name: d.name.clone(),
+            kind: d.kind,
             location: d.location.clone(),
             owner: d.owner.clone(),
             vlans: vlans.join(", "),
@@ -74,6 +77,7 @@ impl Form {
         };
         Ok(Details {
             name: self.name.trim().into(),
+            kind: self.kind,
             owner: self.owner.trim().into(),
             location: self.location.trim().into(),
             notes: self.notes.trim().into(),
@@ -196,9 +200,7 @@ impl App {
             let (name, color) = name_of(row);
             ui.text(2, name, theme::semi(13.0), color);
             if wide {
-                let kind = row.identity.kind.as_ref();
-                let icon = kind_icon(kind.map(|k| k.value));
-                ui.kind(3, icon, &kind_text(&row.identity), kind.map(|k| k.confidence));
+                ui.kind(3, kind_icon(row.kind()), &row.kind_text(), row.basis());
             }
             let seen = match row.online {
                 true => tr("Đang bật", "Online").to_string(),
@@ -308,7 +310,7 @@ impl App {
             let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
             let tile = Rect::from_min_size(head.min, vec2(44.0, 44.0));
             let kind = row.identity.kind.as_ref();
-            theme::icon_tile(ui.painter(), tile, kind_icon(kind.map(|k| k.value)), tone.colors());
+            theme::icon_tile(ui.painter(), tile, kind_icon(row.kind()), tone.colors());
             let at = tile.right_center() + vec2(12.0, -10.0);
             let name = name_of(&row).0;
             theme::text(ui.painter(), at, width - 58.0, name, theme::semi(16.0), p.text);
@@ -330,7 +332,8 @@ impl App {
                 if let Some(kind) = kind {
                     let words = confidence_name(kind.confidence);
                     let x = head.right() - theme::sureness_width(ui, words);
-                    theme::sureness(ui, pos2(x, at.y), kind.confidence, words);
+                    let basis = Basis::Found(kind.confidence);
+                    theme::sureness(ui, pos2(x, at.y), basis, words);
                 }
                 theme::fact(ui, tr("Loại", "Type"), &kind_text(&row.identity), false);
                 theme::fact(ui, tr("Hãng", "Maker"), &vendor, false);
@@ -363,6 +366,11 @@ impl App {
                 });
             };
             field(ui, tr("Tên hiển thị", "Name to show"), &mut form.name, width);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                theme::field_label(ui, tr("Loại", "Type"));
+                kind_field(ui, width, &mut form.kind, &row);
+            });
             field(ui, tr("Vị trí", "Place"), &mut form.location, width);
             field(ui, tr("Người phụ trách", "Who looks after it"), &mut form.owner, width);
             ui.horizontal(|ui| {
@@ -407,6 +415,33 @@ impl App {
     }
 }
 
+/// The type: found by the app, or one that the user chooses.
+fn kind_field(ui: &mut Ui, width: f32, chosen: &mut Option<IdKind>, row: &Row) {
+    let by_app = tr("Để phần mềm tự nhận ra", "Let the app find out");
+    let found = kind_text(&row.identity);
+    let below = match &row.identity.kind {
+        None => tr("Hiện chưa nhận ra loại", "Not known yet").into(),
+        Some(k) if k.confidence == Confidence::Confirmed => {
+            trf!("Hiện nhận ra là {}", "It found: {}", found)
+        }
+        Some(_) => trf!("Hiện đoán là {}", "Its guess: {}", found),
+    };
+    let now = *chosen;
+    theme::select_menu(ui, "kind", width, now.map_or(by_app, kind_name), |ui| {
+        let mut item = |ui: &mut Ui, icon, label, below, value| {
+            let item = MenuItem { on: now == value, ..MenuItem::new(icon, label, below) };
+            if ui.add(item).clicked() {
+                *chosen = value;
+            }
+        };
+        item(ui, icons::SCAN, by_app, &below, None);
+        theme::menu_line(ui);
+        for kind in IdKind::all() {
+            item(ui, kind_icon(Some(kind)), kind_name(kind), "", Some(kind));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +450,7 @@ mod tests {
     fn a_form_reads_back_what_it_shows() {
         let details = Details {
             name: "CAM-CONG".into(),
+            kind: Some(IdKind::Camera),
             owner: "Tổ bảo vệ".into(),
             location: "Cổng chính".into(),
             notes: "PoE".into(),

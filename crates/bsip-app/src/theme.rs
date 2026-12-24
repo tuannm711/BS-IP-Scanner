@@ -228,6 +228,8 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = true;
         s.spacing.menu_margin = Margin::same(8);
+        // Long lists limit their own height; the usual 400 would cut them.
+        s.spacing.default_area_size.y = 1000.0;
         s.interaction.selectable_labels = false;
 
         let v = &mut s.visuals;
@@ -649,20 +651,42 @@ pub fn select<T: PartialEq + Copy>(
 ) -> Option<T> {
     let mut picked = None;
     let shown = items.iter().find(|(v, _)| *v == value).map_or("", |(_, label)| label.as_str());
-    egui::ComboBox::from_id_salt(id)
-        .width(width)
-        .selected_text(shown)
-        .icon(|ui, rect, look, _, _| {
-            icon(ui.painter(), icons::DOWN, rect.center(), 14.0, look.fg_stroke.color);
-        })
-        .show_ui(ui, |ui| {
-            for (item, label) in items {
-                if ui.selectable_label(value == *item, label).clicked() {
-                    picked = Some(*item);
-                }
+    select_box(id, width, shown).show_ui(ui, |ui| {
+        for (item, label) in items {
+            if ui.selectable_label(value == *item, label).clicked() {
+                picked = Some(*item);
             }
-        });
+        }
+    });
     picked
+}
+
+fn select_box(id: &str, width: f32, shown: &str) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).icon(
+        |ui, rect, look, _, _| {
+            icon(ui.painter(), icons::DOWN, rect.center(), 14.0, look.fg_stroke.color);
+        },
+    )
+}
+
+/// A long list that opens, with lines like those of a menu. It uses the room below, or above when
+/// that is too small, and scrolls when both are.
+pub fn select_menu(ui: &mut Ui, id: &str, width: f32, shown: &str, add: impl FnOnce(&mut Ui)) {
+    let top = ui.next_widget_position().y;
+    let screen = ui.ctx().screen_rect();
+    // The list has an edge of 9 points on each side. egui opens it upwards unless one more line
+    // fits below; the buttons of the window, in the title bar, are painted above every list.
+    let below = screen.bottom() - top - 2.0 * CONTROL_H - 42.0;
+    let room = if below < 300.0 { top - screen.top() - crate::titlebar::HEIGHT - 26.0 } else { below };
+    // The last line that can be seen is cut in half, which tells that more lines follow. The
+    // first entry and the line below it take 55.
+    let lines = ((room.max(200.0) - 55.0) / 36.0 - 0.5).floor() + 0.5;
+    let room = 55.0 + lines * 36.0;
+    select_box(id, width, shown).height(room).show_ui(ui, |ui| {
+        ui.set_width(width - 18.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
+    });
 }
 
 /// A line of a menu, with an optional second line below its name.
@@ -819,16 +843,16 @@ impl RowUi<'_> {
     }
 
     /// A type with its icon, and at the right how sure it is.
-    pub fn kind(&self, column: usize, ic: Icon, value: &str, sure: Option<Confidence>) {
+    pub fn kind(&self, column: usize, ic: Icon, value: &str, basis: Option<Basis>) {
         let (at, w) = self.cell(column);
         let painter = self.ui.painter();
         let p = pal();
         icon(painter, ic, at + vec2(8.0, 0.0), 16.0, p.text2);
-        let color = if sure.is_some() { p.text } else { p.text2 };
-        let room = w - if sure.is_some() { 24.0 + BARS_W + 6.0 } else { 24.0 };
+        let color = if basis.is_some() { p.text } else { p.text2 };
+        let room = w - if basis.is_some() { 24.0 + BARS_W + 6.0 } else { 24.0 };
         text(painter, at + vec2(24.0, 0.0), room, value, regular(13.0), color);
-        if let Some(sure) = sure {
-            bars(painter, at + vec2(w - BARS_W, 0.0), sure);
+        if let Some(basis) = basis {
+            mark(painter, at + vec2(w - BARS_W, 0.0), basis);
         }
     }
 
@@ -928,9 +952,28 @@ fn bars(painter: &Painter, left_center: Pos2, sure: Confidence) {
     }
 }
 
-/// The bars with their meaning in words.
-pub fn sureness(ui: &Ui, left_center: Pos2, sure: Confidence, words: &str) {
-    bars(ui.painter(), left_center, sure);
+/// Where a type comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    Found(Confidence),
+    /// The user chose it.
+    Chosen,
+}
+
+/// The bars, or a pencil for what the user chose.
+fn mark(painter: &Painter, left_center: Pos2, basis: Basis) {
+    match basis {
+        Basis::Found(sure) => bars(painter, left_center, sure),
+        Basis::Chosen => {
+            let at = left_center + vec2(BARS_W / 2.0, 0.0);
+            icon(painter, icons::EDIT, at, BARS_W, pal().text2);
+        }
+    }
+}
+
+/// The mark with its meaning in words.
+pub fn sureness(ui: &Ui, left_center: Pos2, basis: Basis, words: &str) {
+    mark(ui.painter(), left_center, basis);
     let at = left_center + vec2(BARS_W + 6.0, 0.0);
     text(ui.painter(), at, 100.0, words, regular(12.0), pal().text2);
 }

@@ -3,8 +3,8 @@
 use crate::app::App;
 use crate::i18n::{date, date_time, now, tr};
 use crate::model::Row;
-use crate::screens::about::{confidence_name, found_text, kind_name, system_text, vendor_text};
-use crate::theme::{state_badge, Tone};
+use crate::screens::about::{basis_name, found_text, kind_name, system_text, vendor_text};
+use crate::theme::{state_badge, Basis, Tone};
 use crate::trf;
 use bsip_core::export::Table;
 use bsip_core::identify::Found;
@@ -73,7 +73,11 @@ impl App {
             let details = device.map(|d| d.details.clone()).unwrap_or_default();
             let ports: Vec<_> = row.ports().iter().map(u16::to_string).collect();
             let vlan = site.and_then(|s| s.vlan_of(row.ip));
-            let kind = id.kind.as_ref();
+            let sure = row.basis().map(|basis| match basis {
+                // The file may go to people for whom "you" is someone else.
+                Basis::Chosen => tr("Người dùng chọn", "Chosen by the user"),
+                found => basis_name(found),
+            });
             vec![
                 row.ip.to_string(),
                 row.name.clone().unwrap_or_default(),
@@ -82,8 +86,8 @@ impl App {
                     true => tr("Đang bật", "Online").to_string(),
                     false => tr("Đang tắt", "Offline").to_string(),
                 },
-                kind.map(|k| kind_name(k.value).to_string()).unwrap_or_default(),
-                kind.map(|k| confidence_name(k.confidence).to_string()).unwrap_or_default(),
+                row.kind().map(kind_name).unwrap_or_default().to_string(),
+                sure.unwrap_or_default().to_string(),
                 vendor_text(row, site),
                 text(&id.model),
                 id.system.as_ref().map(system_text).unwrap_or_default(),

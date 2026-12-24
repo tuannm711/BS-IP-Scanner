@@ -1,6 +1,6 @@
 //! The Scan screen: address map, table that fills while the scan runs, details.
 
-use super::about::{self, confidence_name, kind_icon, kind_text, maker_and_model, vendor_text};
+use super::about::{self, basis_name, kind_icon, maker_and_model, vendor_text};
 use super::{empty, line, menu, name_of, no_match, split, vlan_text};
 use crate::app::{App, Dialog, Screen, Then};
 use crate::i18n::{clock, now, tr, when};
@@ -655,9 +655,7 @@ impl App {
             let (name, color) = name_of(row);
             ui.text(1, name, theme::semi(13.0), color);
             if wide {
-                let kind = row.identity.kind.as_ref();
-                let icon = kind_icon(kind.map(|k| k.value));
-                ui.kind(2, icon, &kind_text(&row.identity), kind.map(|k| k.confidence));
+                ui.kind(2, kind_icon(row.kind()), &row.kind_text(), row.basis());
             }
             ui.text(last - 1, &maker_and_model(row, site), theme::regular(13.0), p.text2);
             let (label, tone) = theme::state_badge(row.state);
@@ -774,8 +772,7 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     let width = ui.available_width();
     let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
     let tile = Rect::from_min_size(head.min, vec2(44.0, 44.0));
-    let kind = row.identity.kind.as_ref();
-    theme::icon_tile(ui.painter(), tile, kind_icon(kind.map(|k| k.value)), tone.colors());
+    theme::icon_tile(ui.painter(), tile, kind_icon(row.kind()), tone.colors());
     let at = tile.right_center() + vec2(12.0, -10.0);
     theme::text(ui.painter(), at, width - 58.0, name_of(row).0, theme::semi(16.0), p.text);
     let at = at + vec2(0.0, 21.0);
@@ -792,19 +789,18 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     });
     ui.add_space(4.0);
     ui.spacing_mut().item_spacing.y = 0.0;
-    let words = kind.map_or("", |k| confidence_name(k.confidence));
+    let words = row.basis().map_or("", basis_name);
     // In a small window the type needs the whole line, and how sure it is stands below it.
     let is_narrow = width < 280.0;
-    let beside = kind.is_some() && !is_narrow;
+    let beside = row.basis().is_some() && !is_narrow;
     let room = if beside { theme::sureness_width(ui, words) + 12.0 } else { 0.0 };
-    let text = kind_text(&row.identity);
-    let mut at = theme::fact_with(ui, tr("Loại", "Type"), &text, false, room);
-    if let Some(kind) = kind {
+    let mut at = theme::fact_with(ui, tr("Loại", "Type"), &row.kind_text(), false, room);
+    if let Some(basis) = row.basis() {
         if is_narrow {
             at = theme::fact_with(ui, tr("Độ chắc chắn", "Certainty"), "", false, 0.0);
             at.x -= 12.0;
         }
-        theme::sureness(ui, at, kind.confidence, words);
+        theme::sureness(ui, at, basis, words);
     }
     theme::fact(ui, tr("Hãng", "Maker"), &vendor_text(row, site), false);
     if let Some(model) = &row.identity.model {
@@ -855,6 +851,10 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     }
     theme::fact(ui, tr("Thấy lần đầu", "First seen"), &when(row.first_seen, now), false);
 
+    if let Some(text) = about::chosen_text(row) {
+        ui.add_space(8.0);
+        hint_box(ui, Tone::Neutral, Some(icons::EDIT), &text);
+    }
     let why = about::why(row);
     if !why.is_empty() {
         ui.add_space(8.0);
@@ -869,8 +869,7 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     }
 
     let is_gateway = site.is_some_and(|s| s.gateway_ip == Some(row.ip));
-    let opens_network =
-        kind.is_some_and(|k| matches!(k.value, IdKind::AccessPoint | IdKind::Router));
+    let opens_network = matches!(row.kind(), Some(IdKind::AccessPoint | IdKind::Router));
     let hint = match row.mac {
         _ if opens_network && row.state == State::Unknown && !is_gateway => Some((
             Tone::Warning,

@@ -306,6 +306,7 @@ pub fn fill(path: &Path) -> bsip_core::store::Result<()> {
         id(34),
         &Details {
             name: "CAM-CONG".into(),
+            kind: None,
             owner: "Tổ bảo vệ".into(),
             location: "Cổng chính, trụ bên trái".into(),
             notes: "Lắp tháng 3/2025, nguồn PoE".into(),
