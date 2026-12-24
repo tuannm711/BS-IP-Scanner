@@ -29,6 +29,8 @@ fn ranges_lists_and_duplicates() {
 fn exclusions_are_removed() {
     assert_eq!(list("10.0.0.1-5", "10.0.0.2-4"), ["10.0.0.1", "10.0.0.5"]);
     assert_eq!(parse_targets("10.0.0.1", "10.0.0.0/24"), Err(TargetError::Empty));
+    let rest = list("10.0.0.0/23", "10.0.0.0/24");
+    assert_eq!(rest[0], "10.0.1.0", "an excluded block is excluded up to its last address");
 }
 
 #[test]

@@ -42,7 +42,7 @@ fn parts(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// First and last address of one part: `10.0.0.5`, `10.0.0.0/24`, `10.0.0.5-90`,
-/// `10.0.0.5-10.0.1.20`. Network and broadcast addresses of a block are left out.
+/// `10.0.0.5-10.0.1.20`.
 fn bounds(part: &str) -> Result<(u32, u32), TargetError> {
     let bad = || TargetError::Invalid(part.to_string());
     let ip = |s: &str| s.parse::<Ipv4Addr>().map(u32::from).map_err(|_| bad());
@@ -53,8 +53,7 @@ fn bounds(part: &str) -> Result<(u32, u32), TargetError> {
             return Err(bad());
         }
         let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
-        let (first, last) = (addr & mask, addr | !mask);
-        return Ok(if prefix <= 30 { (first + 1, last - 1) } else { (first, last) });
+        return Ok((addr & mask, addr | !mask));
     }
     if let Some((from, to)) = part.split_once('-') {
         let first = ip(from)?;
@@ -68,12 +67,16 @@ fn bounds(part: &str) -> Result<(u32, u32), TargetError> {
     Ok((one, one))
 }
 
-/// Sorted addresses in `include` that are not in `exclude`.
+/// Sorted addresses in `include` that are not in `exclude`. The network and broadcast address of
+/// a block to scan are left out; an excluded block is excluded completely.
 pub fn parse_targets(include: &str, exclude: &str) -> Result<Vec<Ipv4Addr>, TargetError> {
     let skip = parts(exclude).map(bounds).collect::<Result<Vec<_>, _>>()?;
     let mut all = BTreeSet::new();
     for part in parts(include) {
-        let (first, last) = bounds(part)?;
+        let (mut first, mut last) = bounds(part)?;
+        if part.contains('/') && last - first >= 3 {
+            (first, last) = (first + 1, last - 1);
+        }
         if (last - first) as usize >= MAX_ADDRESSES {
             return Err(TargetError::TooMany);
         }

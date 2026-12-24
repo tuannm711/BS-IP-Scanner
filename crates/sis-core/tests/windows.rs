@@ -33,7 +33,7 @@ fn adapters_make_sense() {
         assert!(!adapter.name.is_empty());
         assert!((1..=32).contains(&adapter.prefix));
         assert!(!adapter.ip.is_loopback());
-        assert!(adapter.is_on_link(adapter.ip));
+        assert!(adapter.contains(adapter.ip));
     }
 }
 

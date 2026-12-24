@@ -14,8 +14,13 @@ pub struct Adapter {
 }
 
 impl Adapter {
-    /// True when `ip` is in the subnet of this adapter, so ARP can reach it.
+    /// True when ARP can reach `ip`. VPN adapters have no MAC address and do not use ARP.
     pub fn is_on_link(&self, ip: Ipv4Addr) -> bool {
+        self.mac.is_some() && self.contains(ip)
+    }
+
+    /// True when `ip` is in the subnet of this adapter.
+    pub fn contains(&self, ip: Ipv4Addr) -> bool {
         let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
         u32::from(ip) & mask == u32::from(self.ip) & mask
     }

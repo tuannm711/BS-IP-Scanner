@@ -12,6 +12,8 @@
 
 All code below was built and tested as one prototype on this machine on 2026-12-24: all 31 tests passed and clippy was clean. The prototype scanned only 127.0.0.1. Nothing has been tried on a real network yet; Task 6 does that.
 
+**Status, 2026-12-24:** Tasks 1 to 5 are done. A review afterwards changed `target.rs`, `net.rs` and `win.rs` (lessons L-04 and L-05), so the repository, not the code below, is current; there are now 32 tests. Task 6 waits for the owner.
+
 ## Plans of phase 1
 
 | Plan | Content | Result to look at |
@@ -72,7 +74,7 @@ $env:PATH="$env:USERPROFILE\.cargo\bin;D:\DevTools\binutils;$env:PATH"
 - Consumes: nothing.
 - Produces: `target::parse_targets(include: &str, exclude: &str) -> Result<Vec<Ipv4Addr>, TargetError>`, `target::parse_ports(&str) -> Result<Vec<u16>, TargetError>`, `target::is_internal(Ipv4Addr) -> bool`, `target::COMMON_PORTS: [u16; 23]`, `target::MAX_ADDRESSES: usize`.
 
-- [ ] **Step 1: Create the project files**
+- [x] **Step 1: Create the project files**
 
 `.gitignore`:
 
@@ -181,7 +183,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 ```
 
-- [ ] **Step 2: Create the repository**
+- [x] **Step 2: Create the repository**
 
 ```powershell
 git init -b main
@@ -191,7 +193,7 @@ git switch -c develop
 git switch -c feature/scan-engine
 ```
 
-- [ ] **Step 3: Write the failing test** in `crates/sis-core/tests/target.rs`
+- [x] **Step 3: Write the failing test** in `crates/sis-core/tests/target.rs`
 
 ```rust
 use sis_core::target::{is_internal, parse_ports, parse_targets, TargetError, COMMON_PORTS};
@@ -270,12 +272,12 @@ Create `crates/sis-core/src/lib.rs` with only its first line, so the crate build
 //! The engine of SmartIPScan. No user interface in here.
 ```
 
-- [ ] **Step 4: Run it and see it fail**
+- [x] **Step 4: Run it and see it fail**
 
 Run: `cargo test -p sis-core --test target`
 Expected: FAIL, `unresolved import sis_core::target`.
 
-- [ ] **Step 5: Write `crates/sis-core/src/target.rs`**
+- [x] **Step 5: Write `crates/sis-core/src/target.rs`**
 
 ```rust
 //! Turns what the user types into addresses and ports.
@@ -400,12 +402,12 @@ pub fn is_internal(ip: Ipv4Addr) -> bool {
 pub mod target;
 ```
 
-- [ ] **Step 6: Run the test**
+- [x] **Step 6: Run the test**
 
 Run: `cargo test -p sis-core --test target`
 Expected: PASS, 8 tests.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add Cargo.toml Cargo.lock crates
@@ -425,7 +427,7 @@ git commit -m "feat: read scan targets and ports" -m "Co-Authored-By: Claude Opu
 - Consumes: nothing.
 - Produces: `mac::Mac(pub [u8; 6])` with `Display`, `FromStr`, `Mac::from_device([u8; 6]) -> Option<Mac>`, `Mac::is_randomised(self) -> bool`; `oui::vendor(Mac) -> Option<&'static str>`.
 
-- [ ] **Step 1: Write the failing test** in `crates/sis-core/tests/mac.rs`
+- [x] **Step 1: Write the failing test** in `crates/sis-core/tests/mac.rs`
 
 ```rust
 use sis_core::mac::Mac;
@@ -478,12 +480,12 @@ fn the_built_in_table_knows_real_vendors() {
 }
 ```
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cargo test -p sis-core --test mac`
 Expected: FAIL, `unresolved import sis_core::mac`.
 
-- [ ] **Step 3: Write `crates/sis-core/src/mac.rs`**
+- [x] **Step 3: Write `crates/sis-core/src/mac.rs`**
 
 ```rust
 //! Hardware addresses.
@@ -541,7 +543,7 @@ impl FromStr for Mac {
 }
 ```
 
-- [ ] **Step 4: Write `crates/sis-core/src/oui.rs`**
+- [x] **Step 4: Write `crates/sis-core/src/oui.rs`**
 
 ```rust
 //! Vendor names from the IEEE registry.
@@ -592,7 +594,7 @@ pub mod oui;
 pub mod target;
 ```
 
-- [ ] **Step 5: Write `scripts/update-oui.ps1`**
+- [x] **Step 5: Write `scripts/update-oui.ps1`**
 
 ```powershell
 # Writes crates/sis-core/data/oui.tsv from the public IEEE registry.
@@ -632,19 +634,19 @@ try {
 }
 ```
 
-- [ ] **Step 6: Make the vendor table**
+- [x] **Step 6: Make the vendor table**
 
 This downloads three public lists from `standards-oui.ieee.org`, about 5 MB. **Ask the owner before downloading.** If they prefer, they can download the files themselves and use `-From`.
 
 Run: `pwsh -File scripts\update-oui.ps1`
 Expected: one line with the number of vendors, tens of thousands, and `crates/sis-core/data/oui.tsv` exists.
 
-- [ ] **Step 7: Run the test**
+- [x] **Step 7: Run the test**
 
 Run: `cargo test -p sis-core --test mac`
 Expected: PASS, 5 tests.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```powershell
 git add crates scripts
@@ -664,7 +666,7 @@ git commit -m "feat: read MAC addresses and find their vendors" -m "Co-Authored-
 - Consumes: `mac::Mac::from_device` (Task 2).
 - Produces: `text::clean(&str) -> Option<String>`; `dns::ptr_query(id: u16, ip: Ipv4Addr, unicast_reply: bool) -> Vec<u8>`; `dns::ptr_answer(&[u8], id: u16) -> Option<String>`; `netbios::status_query(id: u16) -> Vec<u8>`; `netbios::status_answer(&[u8], id: u16) -> Option<(Option<String>, Option<Mac>)>`.
 
-- [ ] **Step 1: Write the failing test** in `crates/sis-core/tests/packets.rs`
+- [x] **Step 1: Write the failing test** in `crates/sis-core/tests/packets.rs`
 
 ```rust
 use sis_core::dns::{ptr_answer, ptr_query};
@@ -750,12 +752,12 @@ fn names_from_the_network_are_cleaned() {
 }
 ```
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cargo test -p sis-core --test packets`
 Expected: FAIL, `unresolved import sis_core::dns`.
 
-- [ ] **Step 3: Write `crates/sis-core/src/text.rs`**
+- [x] **Step 3: Write `crates/sis-core/src/text.rs`**
 
 ```rust
 //! Text that came from the network.
@@ -777,7 +779,7 @@ pub fn clean(raw: &str) -> Option<String> {
 }
 ```
 
-- [ ] **Step 4: Write `crates/sis-core/src/dns.rs`**
+- [x] **Step 4: Write `crates/sis-core/src/dns.rs`**
 
 ```rust
 //! The part of DNS needed to ask for the name of an address, over DNS and over mDNS.
@@ -864,7 +866,7 @@ pub fn ptr_answer(data: &[u8], id: u16) -> Option<String> {
 }
 ```
 
-- [ ] **Step 5: Write `crates/sis-core/src/netbios.rs`**
+- [x] **Step 5: Write `crates/sis-core/src/netbios.rs`**
 
 ```rust
 //! NetBIOS node status: the computer name and MAC address of Windows and Samba machines.
@@ -915,12 +917,12 @@ pub mod target;
 pub mod text;
 ```
 
-- [ ] **Step 6: Run the test**
+- [x] **Step 6: Run the test**
 
 Run: `cargo test -p sis-core --test packets`
 Expected: PASS, 6 tests.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add crates
@@ -940,7 +942,7 @@ git commit -m "feat: ask for names over DNS, mDNS and NetBIOS" -m "Co-Authored-B
 - Consumes: `mac::Mac` (Task 2).
 - Produces: `probe::Prober` (trait), `probe::PingReply { rtt_ms: u32, ttl: u8 }`, `probe::Names` with `best()`; `scan::run(&ScanOptions, &dyn Prober, &StopFlag, &Sender<ScanEvent>) -> ScanReport`; `scan::ScanOptions::new(targets, ports)` and `.gentle()`; `scan::StopFlag` with `stop()` and `is_set()`; `scan::{Host, Phase, ScanEvent, ScanReport}`.
 
-- [ ] **Step 1: Write the failing test** in `crates/sis-core/tests/scan.rs`
+- [x] **Step 1: Write the failing test** in `crates/sis-core/tests/scan.rs`
 
 ```rust
 use sis_core::mac::Mac;
@@ -1117,12 +1119,12 @@ fn stop_also_ends_the_search_for_hosts() {
 }
 ```
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cargo test -p sis-core --test scan`
 Expected: FAIL, `unresolved import sis_core::probe`.
 
-- [ ] **Step 3: Write `crates/sis-core/src/probe.rs`**
+- [x] **Step 3: Write `crates/sis-core/src/probe.rs`**
 
 ```rust
 //! What the scanner can ask a host. The real answers come from `win`, test answers from fakes.
@@ -1166,7 +1168,7 @@ pub trait Prober: Sync {
 }
 ```
 
-- [ ] **Step 4: Write `crates/sis-core/src/scan.rs`**
+- [x] **Step 4: Write `crates/sis-core/src/scan.rs`**
 
 ```rust
 //! Runs one scan: find hosts, try ports, ask for names.
@@ -1420,12 +1422,12 @@ pub mod target;
 pub mod text;
 ```
 
-- [ ] **Step 5: Run the test**
+- [x] **Step 5: Run the test**
 
 Run: `cargo test -p sis-core --test scan`
 Expected: PASS, 7 tests.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add crates
@@ -1445,7 +1447,7 @@ git commit -m "feat: scan for hosts, ports and names" -m "Co-Authored-By: Claude
 - Consumes: `probe::{Prober, PingReply, Names}` (Task 4), `dns` and `netbios` (Task 3), `scan::run` (Task 4), `oui::vendor` (Task 2), `target` (Task 1).
 - Produces: `net::Adapter { name, ip, prefix, mac, gateway, dns }` with `is_on_link(Ipv4Addr) -> bool`; `win::adapters() -> io::Result<Vec<Adapter>>`; `win::WindowsProber::new() -> io::Result<Self>` with `adapters() -> &[Adapter]`, implements `Prober`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/sis-core/tests/net.rs`:
 
@@ -1522,12 +1524,12 @@ fn knows_its_own_mac_address() {
 }
 ```
 
-- [ ] **Step 2: Run them and see them fail**
+- [x] **Step 2: Run them and see them fail**
 
 Run: `cargo test -p sis-core --test net --test windows`
 Expected: FAIL, `unresolved import sis_core::net` and `sis_core::win`.
 
-- [ ] **Step 3: Write `crates/sis-core/src/net.rs`**
+- [x] **Step 3: Write `crates/sis-core/src/net.rs`**
 
 ```rust
 //! Network adapters of this computer.
@@ -1554,7 +1556,7 @@ impl Adapter {
 }
 ```
 
-- [ ] **Step 4: Write `crates/sis-core/src/win.rs`**
+- [x] **Step 4: Write `crates/sis-core/src/win.rs`**
 
 ```rust
 //! Questions to the network through the Windows API. Needs no administrator rights.
@@ -1781,7 +1783,7 @@ pub mod text;
 pub mod win;
 ```
 
-- [ ] **Step 5: Write `crates/sis-core/examples/scan.rs`**
+- [x] **Step 5: Write `crates/sis-core/examples/scan.rs`**
 
 ```rust
 //! Scans from the command line, to try the engine before there is an app:
@@ -1846,7 +1848,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
-- [ ] **Step 6: Run all tests and clippy**
+- [x] **Step 6: Run all tests and clippy**
 
 Run: `cargo test --workspace`
 Expected: PASS, 31 tests in six files.
@@ -1854,12 +1856,12 @@ Expected: PASS, 31 tests in six files.
 Run: `cargo clippy --workspace --all-targets -- -D warnings`
 Expected: no warnings.
 
-- [ ] **Step 7: Try it on this computer only**
+- [x] **Step 7: Try it on this computer only**
 
 Run: `cargo run --release -p sis-core --example scan -- 127.0.0.1`
 Expected: three progress lines, then one host `127.0.0.1` with the ports open on this PC (135 and 445 in the prototype), in about 3 seconds.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```powershell
 git add crates

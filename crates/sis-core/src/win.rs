@@ -176,7 +176,7 @@ impl Prober for WindowsProber {
     }
 
     fn names(&self, ip: Ipv4Addr, timeout: Duration) -> Names {
-        let server = self.adapters.iter().find(|a| a.is_on_link(ip)).or(self.adapters.first());
+        let server = self.adapters.iter().find(|a| a.contains(ip)).or(self.adapters.first());
         let server = server.and_then(|a| a.dns.first().copied());
         std::thread::scope(|scope| {
             let dns = scope.spawn(|| {
