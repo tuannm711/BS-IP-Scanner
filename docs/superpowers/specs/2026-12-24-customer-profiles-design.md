@@ -111,10 +111,11 @@ serials, notes. **Passwords are not searched.** A result names its site and tab 
 | `bsip-core/src/profile/code.rs` | Records as bytes. Fields are only ever appended; older files get defaults |
 | `profile/model.rs` | Customer, profile and their parts; `Secret` |
 | `profile/vault.rs` | Keys, sealing, recovery key |
-| `profile/history.rs`, `search.rs`, `sheet.rs`, `backup.rs` | What their names say |
+| `profile/history.rs`, `search.rs`, `backup.rs` | What their names say |
 | `store/vault.rs`, `schema4.sql` | The tables `vault` and `sealed` |
 | `bsip-app/src/book.rs` | The open profiles, shared by window, worker and the locking thread |
-| `bsip-app/src/clip.rs`, `print.rs`, `attach.rs` | Clipboard, printing, temporary files |
+| `bsip-app/src/clip.rs`, `attach.rs` | Clipboard, temporary files |
+| `bsip-app/src/sheet.rs`, `print.rs` | The pages of the handover sheet; the printer and the PDF file |
 | `bsip-app/src/screens/profiles/` | One file per tab, the locked screen and the dialogs |
 
 The window thread never derives a key, encrypts or reads files.

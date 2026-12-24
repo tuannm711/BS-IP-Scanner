@@ -47,8 +47,8 @@ impl App {
             ui.spacing_mut().item_spacing.x = 16.0;
             ui.columns(2, |columns| {
                 self.settings_left(&mut columns[0]);
-                self.profile_settings(&mut columns[0]);
                 self.settings_right(&mut columns[1]);
+                self.profile_settings(&mut columns[1]);
             });
         });
     }

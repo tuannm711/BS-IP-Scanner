@@ -8,8 +8,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateDCW, CreateFontW, DeleteDC, DeleteObject, GetDeviceCaps, LineTo, MoveToEx, SelectObject,
-    SetBkMode, SetTextColor, TextOutW, DEFAULT_CHARSET, HDC, HORZRES, LOGPIXELSX, PHYSICALHEIGHT,
-    PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, TRANSPARENT,
+    SetBkMode, SetTextColor, TextOutW, DEFAULT_CHARSET, DEVMODEW, DMPAPER_A4, DM_PAPERSIZE, HDC,
+    HORZRES, LOGPIXELSX, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH,
+    TRANSPARENT,
 };
 use windows_sys::Win32::Storage::Xps::{
     AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW,
@@ -55,16 +56,25 @@ pub fn print(sheet: &Sheet, window: HWND) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Writes the sheet as a PDF file with the printer that Windows has for it.
-pub fn save_pdf(sheet: &Sheet, path: &Path) -> io::Result<()> {
+/// The printer of Windows that writes PDF files, with A4 paper.
+fn pdf_printer() -> io::Result<Printer> {
     let (driver, name) = (wide("WINSPOOL"), wide(PDF_PRINTER));
-    // SAFETY: the strings end with 0 and live until the call returns.
-    let device = unsafe { CreateDCW(driver.as_ptr(), name.as_ptr(), null(), null()) };
+    // SAFETY: all fields may be 0; `dmFields` says which of them count.
+    let mut paper: DEVMODEW = unsafe { std::mem::zeroed() };
+    paper.dmSize = size_of::<DEVMODEW>() as u16;
+    paper.dmFields = DM_PAPERSIZE;
+    paper.Anonymous1.Anonymous1.dmPaperSize = DMPAPER_A4 as i16;
+    // SAFETY: the strings end with 0, and everything lives until the call returns.
+    let device = unsafe { CreateDCW(driver.as_ptr(), name.as_ptr(), null(), &paper) };
     if device.is_null() {
         let text = format!("Windows has no printer “{PDF_PRINTER}”");
         return Err(io::Error::new(io::ErrorKind::NotFound, text));
     }
-    paint(sheet, &Printer(device), Some(path))
+    Ok(Printer(device))
+}
+
+pub fn save_pdf(sheet: &Sheet, path: &Path) -> io::Result<()> {
+    paint(sheet, &pdf_printer()?, Some(path))
 }
 
 fn paint(sheet: &Sheet, printer: &Printer, file: Option<&Path>) -> io::Result<()> {
@@ -142,5 +152,48 @@ unsafe fn paint_page(device: HDC, page: &[Piece]) {
                 DeleteObject(font);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// By hand, because not every Windows has this printer: `cargo test pdf -- --ignored`.
+    #[test]
+    #[ignore = "needs the PDF printer of Windows"]
+    fn a_pdf_is_written() {
+        let text = |y: f32, text: &str, style| Piece::Text {
+            x: 48.0,
+            y,
+            text: text.into(),
+            style,
+            grey: false,
+        };
+        let page = vec![
+            text(56.0, "Phiếu bàn giao hệ thống mạng", Style::Title),
+            Piece::Line { y: 80.0 },
+            text(100.0, "Khách hàng: Công ty Mẫu, đường Số Mẫu", Style::Body),
+            text(120.0, "192.168.1.1  mau-Wifi-0O1l", Style::Code),
+            text(800.0, "Trang 1 trên 2", Style::Small),
+        ];
+        let sheet = Sheet { name: "Phiếu mẫu".into(), pages: vec![page.clone(), page] };
+        let printer = pdf_printer().unwrap();
+        // SAFETY: the printer is open.
+        let caps = |what: u32| unsafe { GetDeviceCaps(printer.0, what as i32) as f32 };
+        let shape = caps(PHYSICALHEIGHT) / caps(PHYSICALWIDTH);
+        assert!((shape - HEIGHT / WIDTH).abs() < 0.01, "it is A4");
+        let path = std::env::temp_dir().join("bsip-sheet.pdf");
+        let _ = std::fs::remove_file(&path);
+        save_pdf(&sheet, &path).unwrap();
+        // The printer writes the file a moment later.
+        for _ in 0..100 {
+            let file = std::fs::read(&path).unwrap_or_default();
+            if file.ends_with(b"%%EOF\n") || file.ends_with(b"%%EOF\r\n") {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("there is no file");
     }
 }

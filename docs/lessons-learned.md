@@ -139,6 +139,21 @@
 - **Lesson:** resolve with `cargo update --workspace`, compare `Cargo.lock` with what was allowed, then
   `cargo fetch --target x86_64-pc-windows-gnu`. Afterwards work with `--offline` again.
 
+## L-20: the rectangle of a text field is smaller than the field
+
+- **Problem:** the eye in a password field stood too far to the left, and the red frame was drawn inside
+  the field.
+- **Cause:** the response of egui's `TextEdit` leaves out the margin.
+- **Fix:** `response.rect + theme::SECRET_PAD`.
+- **Lesson:** add the margin before placing anything relative to a text field.
+
+## L-21: the PDF had the wrong paper size
+
+- **Problem:** the first PDF was written in Letter, although the sheet is laid out for A4.
+- **Cause:** `CreateDCW` without a `DEVMODEW` takes the paper that is set in Windows.
+- **Fix:** `print.rs` asks for A4; a test, run by hand, compares the shape of the page.
+- **Lesson:** open the finished file and look at its size. "The file exists" does not show this.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
