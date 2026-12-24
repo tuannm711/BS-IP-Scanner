@@ -15,6 +15,7 @@ mod model;
 mod network;
 mod open;
 mod print;
+mod run;
 mod save;
 mod screens;
 mod settings;
@@ -23,6 +24,7 @@ mod sheet;
 mod shot;
 mod theme;
 mod titlebar;
+mod words;
 mod worker;
 
 use eframe::egui;

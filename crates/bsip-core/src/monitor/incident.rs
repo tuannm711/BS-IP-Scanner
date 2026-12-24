@@ -96,8 +96,8 @@ pub struct Incident {
     /// None while a part of it lasts.
     pub end: Option<i64>,
     pub found: i64,
-    /// Everything else answered.
-    pub alone: bool,
+    /// What went at the same time or was gone, but is not part of this.
+    pub others: Others,
 }
 
 impl Incident {
@@ -105,8 +105,11 @@ impl Incident {
         let start = outages.iter().map(|o| o.start).min().unwrap_or_default();
         let ends: Option<Vec<i64>> = outages.iter().map(|o| o.end).collect();
         let found = outages.iter().map(|o| o.found).min().unwrap_or_default();
-        let alone = outages.len() == 1 && others(&outages[0], all) == Others::None;
-        Self { what, start, end: ends.and_then(|e| e.into_iter().max()), found, alone, outages }
+        let others = match outages.as_slice() {
+            [one] => others(one, all),
+            _ => Others::None,
+        };
+        Self { what, start, end: ends.and_then(|e| e.into_iter().max()), found, others, outages }
     }
 
     /// When the user handled all of it.
@@ -181,8 +184,8 @@ mod tests {
         ];
         let found = incidents(&all);
         assert_eq!(found.iter().map(|i| i.what).collect::<Vec<_>>(), [What::Device, What::Many]);
-        assert_eq!((found[1].start, found[1].end, found[1].alone), (1_000, Some(1_300), false));
-        assert_eq!((found[0].end, found[0].alone), (None, true));
+        assert_eq!((found[1].start, found[1].end), (1_000, Some(1_300)));
+        assert_eq!((found[0].end, &found[0].others), (None, &Others::None));
         assert_eq!(incidents(&all[..2]).len(), 2, "two may be a coincidence");
     }
 
@@ -196,7 +199,7 @@ mod tests {
         ];
         let found = incidents(&all);
         assert_eq!(found.len(), 2);
-        assert_eq!((found[0].what, found[0].alone), (What::Internet, true));
+        assert_eq!((found[0].what, &found[0].others), (What::Internet, &Others::None));
         assert_eq!((found[1].what, found[1].ids()), (What::Gateway, vec![2, 1, 3]));
     }
 

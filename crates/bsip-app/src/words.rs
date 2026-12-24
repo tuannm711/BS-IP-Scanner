@@ -1,0 +1,483 @@
+//! What outages and notices are called, for the screens, for Windows and for Telegram.
+
+use crate::i18n::{clock, from_to, how_long, moment, tr};
+use crate::trf;
+use bsip_core::monitor::incident::{Incident, Others, What};
+use bsip_core::monitor::Goal;
+
+/// So many names are said; the others are counted.
+const NAMES: usize = 4;
+
+fn devices(n: usize) -> String {
+    if n == 1 {
+        tr("một thiết bị khác", "one other device").into()
+    } else {
+        trf!("{} thiết bị khác", "{} other devices", n)
+    }
+}
+
+/// `A`, `A và B`, `A, B, C và 5 thiết bị khác`.
+pub fn list(names: &[String]) -> String {
+    let and = tr(" và ", " and ");
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        _ if names.len() > NAMES => {
+            let (first, rest) = names.split_at(NAMES - 1);
+            format!("{}{and}{}", first.join(", "), devices(rest.len()))
+        }
+        [first @ .., last] => format!("{}{and}{last}", first.join(", ")),
+    }
+}
+
+/// An incident as the lists show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// `NAS-BACKUP mất kết nối`
+    pub title: String,
+    /// `02:10 đến 02:14, 4 phút`
+    pub when: String,
+    /// What else is known about it. May be empty.
+    pub about: String,
+}
+
+/// `Từ 15:48, đã 12 phút` or `02:10 đến 02:14, 4 phút`.
+fn when(start: i64, end: Option<i64>, now: i64) -> String {
+    match end {
+        None => {
+            let long = how_long(now - start);
+            trf!("Từ {}, đã {}", "Since {}, for {}", moment(start, now), long)
+        }
+        Some(end) => format!("{}, {}", from_to(start, end, now), how_long(end - start)),
+    }
+}
+
+/// The names of goals, `Internet` and `Gateway` included.
+pub fn names(goals: &[Goal], name: &dyn Fn(Goal) -> String) -> Vec<String> {
+    goals.iter().map(|g| name(*g)).collect()
+}
+
+/// What else was gone at that time, as one sentence.
+pub fn others(others: &Others, name: &dyn Fn(Goal) -> String) -> String {
+    match others {
+        Others::None => tr("Các thiết bị khác vẫn trả lời.", "Everything else answered.").into(),
+        Others::Together(goals) => {
+            let list = list(&names(goals, name));
+            trf!("Mất cùng {}.", "Lost together with {}.", list)
+        }
+        Others::Meanwhile(goals) => {
+            let list = list(&names(goals, name));
+            trf!("Lúc đó {} cũng đang mất.", "Also gone at that time: {}.", list)
+        }
+    }
+}
+
+/// `usual` is for slow answers: the average during the incident and on normal days.
+pub fn incident(
+    i: &Incident,
+    name: &dyn Fn(Goal) -> String,
+    usual: Option<(u32, Option<u32>)>,
+    now: i64,
+) -> Told {
+    let first = i.outages[0].goal;
+    let rest: Vec<Goal> = i.outages[1..].iter().map(|o| o.goal).collect();
+    let (title, about) = match i.what {
+        What::Device => {
+            let title = trf!("{} mất kết nối", "{} is not answering", name(first));
+            let past = trf!("{} đã mất kết nối", "{} did not answer", name(first));
+            // English needs the past; Vietnamese says it with the time.
+            let over = i.end.is_some() && crate::i18n::is_english();
+            (if over { past } else { title }, others(&i.others, name))
+        }
+        What::Many => {
+            let all: Vec<Goal> = i.outages.iter().map(|o| o.goal).collect();
+            let list = list(&names(&all, name));
+            let title = trf!("{} thiết bị mất cùng lúc", "{} devices lost at once", all.len());
+            let about = trf!(
+                "{}. Có thể chung một switch hoặc nguồn điện.",
+                "{}. They may share a switch or a power supply.",
+                list
+            );
+            (title, about)
+        }
+        What::Gateway => {
+            let title = tr("Gateway không trả lời", "The gateway did not answer").to_string();
+            let count = rest.iter().filter(|g| matches!(g, Goal::Device(_))).count();
+            let internet = rest.contains(&Goal::Internet);
+            let about = match (internet, count) {
+                (false, 0) => others(&i.others, name),
+                (true, 0) => tr("Internet mất cùng lúc.", "The internet was lost with it.").into(),
+                (false, n) => {
+                    trf!("{} thiết bị mất cùng lúc.", "{} devices were lost with it.", n)
+                }
+                (true, n) => trf!(
+                    "Internet và {} thiết bị mất cùng lúc.",
+                    "The internet and {} devices were lost with it.",
+                    n
+                ),
+            };
+            (title, about)
+        }
+        What::Internet => {
+            let gone = match &i.others {
+                Others::Together(g) | Others::Meanwhile(g) => g.contains(&Goal::Gateway),
+                Others::None => false,
+            };
+            let about = if gone {
+                tr("Gateway cũng không trả lời.", "The gateway did not answer either.")
+            } else {
+                tr(
+                    "Gateway vẫn trả lời, nên lỗi nhiều khả năng ở modem hoặc nhà mạng.",
+                    "The gateway answered, so the modem or the provider is the likely reason.",
+                )
+            };
+            (tr("Mất internet", "No internet").into(), about.into())
+        }
+        What::Slow => {
+            let title = trf!("{} phản hồi chậm", "{} answers slowly", name(first));
+            let about = match usual {
+                Some((ms, Some(usual))) => trf!(
+                    "Trung bình {} ms, thường ngày {} ms.",
+                    "{} ms on average, usually {} ms.",
+                    ms,
+                    usual
+                ),
+                Some((ms, None)) => trf!("Trung bình {} ms.", "{} ms on average.", ms),
+                None => String::new(),
+            };
+            (title, about)
+        }
+    };
+    Told { title, when: when(i.start, i.end, now), about }
+}
+
+/// The same in one sentence, for the summary after the quiet hours.
+pub fn sentence(i: &Incident, name: &dyn Fn(Goal) -> String, now: i64) -> String {
+    let title = match i.what {
+        What::Many => {
+            trf!("{} thiết bị mất kết nối", "{} devices were lost", i.outages.len())
+        }
+        _ => incident(i, name, None, now).title,
+    };
+    match i.end {
+        None => trf!("{} từ {}, chưa có lại.", "{} since {}, not back yet.", title,
+            clock(i.start)),
+        Some(end) => {
+            let long = how_long(end - i.start);
+            let (from, to) = (clock(i.start), clock(end));
+            trf!("{} {}, từ {} đến {}.", "{} for {}, from {} to {}.", title, long, from, to)
+        }
+    }
+}
+
+/// A device in a notice: its name, and what may be said about it outside this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Who {
+    pub near: Option<String>,
+    pub far: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fact {
+    Lost { who: Vec<Who>, since: i64 },
+    Back { who: Vec<Who>, since: i64, until: i64 },
+    /// `others` devices were lost together with it.
+    GatewayLost { since: i64, others: usize, internet: bool },
+    GatewayBack { since: i64, until: i64 },
+    InternetLost { since: i64 },
+    InternetBack { since: i64, until: i64 },
+    GatewayMac,
+    New(Vec<Who>),
+    NotAllowed(Vec<Who>),
+    FixedIpTaken(Vec<Who>),
+    WrongVlan(Vec<Who>),
+    Slow { who: Vec<Who>, since: i64 },
+    /// What was kept back in the quiet hours, one sentence each.
+    Quiet { night: bool, near: Vec<String>, far: Vec<String> },
+}
+
+impl Fact {
+    /// The name of its picture.
+    pub fn look(&self) -> &'static str {
+        match self {
+            Fact::Lost { .. } | Fact::GatewayLost { .. } | Fact::NotAllowed(_) => "lost",
+            Fact::GatewayMac | Fact::InternetLost { .. } => "lost",
+            Fact::Back { .. } | Fact::GatewayBack { .. } | Fact::InternetBack { .. } => "back",
+            Fact::New(_) | Fact::FixedIpTaken(_) | Fact::WrongVlan(_) => "new",
+            Fact::Slow { .. } => "slow",
+            Fact::Quiet { .. } => "summary",
+        }
+    }
+
+    /// The title, and the text below it without the name of the site. `far` leaves out what must
+    /// not leave this computer.
+    fn text(&self, far: bool, now: i64) -> (String, String) {
+        let list = |who: &[Who]| who_list(who, far);
+        let since = |time: i64| trf!("Không trả lời từ {}.", "No answer since {}.", moment(time, now));
+        let gone = |from: i64, to: i64| {
+            let long = how_long(to - from);
+            trf!("Mất {}, từ {}.", "Gone for {}, from {}.", long, from_to(from, to, now))
+        };
+        let capital = |text: String| {
+            let mut letters = text.chars();
+            letters.next().map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
+        };
+        match self {
+            Fact::Lost { who, since: time } if who.len() >= 3 => (
+                trf!("{} thiết bị mất kết nối cùng lúc", "{} devices lost at once", who.len()),
+                format!("{}. {}", capital(list(who)), since(*time)),
+            ),
+            Fact::Lost { who, since: time } => (
+                capital(trf!("{} mất kết nối", "{} is not answering", list(who))),
+                since(*time),
+            ),
+            Fact::Back { who, since, until } if who.len() >= 3 => (
+                trf!("{} thiết bị đã có lại", "{} devices are back", who.len()),
+                format!("{}. {}", capital(list(who)), gone(*since, *until)),
+            ),
+            Fact::Back { who, since, until } => {
+                (capital(trf!("{} đã có lại", "{} is back", list(who))), gone(*since, *until))
+            }
+            Fact::GatewayLost { since: time, others, internet } => {
+                let mut text = since(*time);
+                match (*others, internet) {
+                    (0, false) => {}
+                    (0, true) => text += tr(" Internet cũng mất.", " The internet is gone too."),
+                    (n, _) => {
+                        text += &trf!(" {} mất cùng lúc.", " Lost with it: {}.", devices(n));
+                    }
+                }
+                (tr("Gateway không trả lời", "The gateway is not answering").into(), text)
+            }
+            Fact::GatewayBack { since, until } => {
+                let title = tr("Gateway đã trả lời lại", "The gateway answers again");
+                (title.into(), gone(*since, *until))
+            }
+            Fact::InternetLost { since: time } => {
+                let title = tr("Mất internet", "No internet").to_string();
+                let gateway = tr("Gateway vẫn trả lời.", "The gateway still answers.");
+                (title, format!("{} {gateway}", since(*time)))
+            }
+            Fact::InternetBack { since, until } => {
+                (tr("Internet đã có lại", "The internet is back").into(), gone(*since, *until))
+            }
+            Fact::GatewayMac => (
+                tr("Gateway trả lời bằng MAC khác", "The gateway has another MAC address").into(),
+                tr(
+                    "Có thể là router mới hoặc thiết bị giả mạo. Giám sát đã tạm dừng.",
+                    "It may be a new router or a fake one. Monitoring has paused.",
+                )
+                .into(),
+            ),
+            Fact::New(who) => match who.as_slice() {
+                [_] => (
+                    tr("Có thiết bị lạ", "An unknown device").into(),
+                    format!("{}.", capital(list(who))),
+                ),
+                _ => (
+                    trf!("{} thiết bị lạ", "{} unknown devices", who.len()),
+                    format!("{}.", capital(list(who))),
+                ),
+            },
+            Fact::NotAllowed(who) => (
+                tr("Thiết bị không được phép đang bật", "A device that is not allowed is online")
+                    .into(),
+                format!("{}.", capital(list(who))),
+            ),
+            Fact::FixedIpTaken(who) => (
+                tr("IP cố định bị thiết bị khác dùng", "Another device uses a fixed IP").into(),
+                format!("{}.", capital(list(who))),
+            ),
+            Fact::WrongVlan(who) => (
+                tr("Thiết bị ở sai VLAN", "A device is in the wrong VLAN").into(),
+                format!("{}.", capital(list(who))),
+            ),
+            Fact::Slow { who, since } => (
+                capital(trf!("{} phản hồi chậm", "{} answers slowly", list(who))),
+                trf!("Từ {}.", "Since {}.", moment(*since, now)),
+            ),
+            Fact::Quiet { night, near, far: other } => {
+                let lines = if far { other } else { near };
+                let title = match (night, lines.len()) {
+                    (true, n) => trf!("Đêm qua có {} việc", "Last night: {}", n),
+                    (false, n) => trf!("Giờ yên lặng có {} việc", "In the quiet hours: {}", n),
+                };
+                (title, lines.join(" "))
+            }
+        }
+    }
+
+    /// Title and text for Windows.
+    pub fn near(&self, site: &str, now: i64) -> (String, String) {
+        let (title, text) = self.text(false, now);
+        (title, format!("{site}. {text}"))
+    }
+
+    /// The message for Telegram.
+    pub fn far(&self, site: &str, now: i64) -> String {
+        let (title, text) = self.text(true, now);
+        let site = if tells_address(site) { tr("Địa điểm", "A site") } else { site };
+        format!("{title}\n{site}. {text}")
+    }
+
+    /// One sentence for the summary, near and far.
+    pub fn line(&self, far: bool, now: i64) -> String {
+        let (title, text) = self.text(far, now);
+        format!("{title}: {text}")
+    }
+}
+
+fn who_list(who: &[Who], far: bool) -> String {
+    let pick = |w: &Who| if far { w.far.clone() } else { w.near.clone() };
+    let mut names: Vec<String> = who.iter().filter_map(pick).collect();
+    let unknown = who.len() - names.len();
+    if unknown == 1 {
+        names.push(tr("một thiết bị chưa rõ tên", "a device without a name").into());
+    } else if unknown > 1 {
+        names.push(trf!("{} thiết bị chưa rõ tên", "{} devices without a name", unknown));
+    }
+    list(&names)
+}
+
+/// Does a name give away an IP or MAC address? Some devices are called after theirs.
+pub fn tells_address(name: &str) -> bool {
+    // Four numbers with one sign between them: 192.168.1.15, ip-10-0-0-9.
+    let is_ip = |word: &str| {
+        let parts: Vec<&str> = word.split(['.', '-', '_']).collect();
+        let small = |n: &&str| n.len() <= 3 && n.parse::<u16>().is_ok_and(|n| n < 256);
+        parts.windows(4).any(|w| w.iter().all(small))
+    };
+    let hex = |c: char| c.is_ascii_hexdigit();
+    let pairs = name.split(|c: char| !hex(c)).collect::<Vec<_>>();
+    name.split(|c: char| !c.is_ascii_digit() && !".-_".contains(c)).any(is_ip)
+        || pairs.iter().any(|p| p.len() >= 12)
+        || pairs.windows(6).any(|w| w.iter().all(|p| p.len() == 2))
+        || pairs.windows(3).any(|w| w.iter().all(|p| p.len() == 4))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::set_english;
+    use bsip_core::monitor::incident::{incidents, Kind, Outage};
+
+    fn who(near: &str, far: Option<&str>) -> Who {
+        Who { near: Some(near.into()), far: far.map(str::to_string) }
+    }
+
+    /// Every kind of notice about a device that is called after its addresses.
+    fn all_facts() -> Vec<Fact> {
+        let who = vec![who("192.168.1.15", None), Who::default(), who("NAS", Some("NAS"))];
+        let (since, until) = (1_000, 5_000);
+        vec![
+            Fact::Lost { who: who.clone(), since },
+            Fact::Lost { who: who[..1].to_vec(), since },
+            Fact::Back { who: who.clone(), since, until },
+            Fact::Back { who: who[..2].to_vec(), since, until },
+            Fact::GatewayLost { since, others: 3, internet: true },
+            Fact::GatewayBack { since, until },
+            Fact::InternetLost { since },
+            Fact::InternetBack { since, until },
+            Fact::GatewayMac,
+            Fact::New(who.clone()),
+            Fact::New(who[..1].to_vec()),
+            Fact::NotAllowed(who.clone()),
+            Fact::FixedIpTaken(who.clone()),
+            Fact::WrongVlan(who.clone()),
+            Fact::Slow { who, since },
+            Fact::Quiet { night: true, near: vec!["192.168.1.15".into()], far: vec!["x".into()] },
+        ]
+    }
+
+    #[test]
+    fn nothing_that_leaves_the_computer_has_an_address() {
+        for english in [false, true] {
+            set_english(english);
+            for fact in all_facts() {
+                let near = fact.near("Office", 6_000);
+                assert!(!near.0.is_empty() && near.1.starts_with("Office. "), "{near:?}");
+                for text in [fact.far("Office", 6_000), fact.line(true, 6_000)] {
+                    assert!(!text.contains("192.168"), "{text}");
+                    assert!(!tells_address(&text), "{text}");
+                }
+                let hidden = fact.far("Office 10.0.0.0", 6_000);
+                assert!(!hidden.contains("10.0.0.0"), "{hidden}");
+            }
+        }
+    }
+
+    #[test]
+    fn names_made_of_addresses_are_found() {
+        let bad = ["192.168.1.15", "ip-10-0-0-9", "Cam 192_168_1_30", "PC-001DAA4F1208",
+            "00:1d:aa:4f:12:08", "x-00-1D-AA-4F-12-08", "001d.aa4f.1208"];
+        assert!(bad.iter().all(|n| tells_address(n)), "{bad:?}");
+        let good = ["NAS-BACKUP", "SW-TANG-1", "ESP_3F91A2", "HP LaserJet M404dn", "PC-2024-12-24",
+            "Vigor2927", "Camera 1.2.3"];
+        for name in good {
+            assert!(!tells_address(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn notices_read_like_the_drawing() {
+        set_english(false);
+        let now = crate::i18n::now();
+        let day = now - (crate::i18n::local_seconds(now)).rem_euclid(86_400);
+        let at = |h: i64, m: i64| day + h * 3_600 + m * 60;
+        let nas = vec![who("NAS-BACKUP", None)];
+        let lost = Fact::Lost { who: nas.clone(), since: at(15, 48) };
+        let site = "Văn phòng chính";
+        let (title, text) = lost.near(site, at(16, 0));
+        assert_eq!(title, "NAS-BACKUP mất kết nối");
+        assert_eq!(text, "Văn phòng chính. Không trả lời từ 15:48.");
+        let back = Fact::Back { who: nas, since: at(15, 48), until: at(16, 19) };
+        let (title, text) = back.near(site, at(16, 20));
+        assert_eq!(title, "NAS-BACKUP đã có lại");
+        assert_eq!(text, "Văn phòng chính. Mất 31 phút, từ 15:48 đến 16:19.");
+        let new = Fact::New(vec![who("TL-WA1201", None), Who::default()]);
+        let (title, text) = new.near(site, now);
+        assert_eq!(title, "2 thiết bị lạ");
+        assert_eq!(text, "Văn phòng chính. TL-WA1201 và một thiết bị chưa rõ tên.");
+        assert_eq!(new.far(site, now), "2 thiết bị lạ\nVăn phòng chính. 2 thiết bị chưa rõ tên.");
+    }
+
+    #[test]
+    fn incidents_say_what_is_likely() {
+        set_english(false);
+        let lost = |id, goal, start, end| Outage {
+            id,
+            watch: id,
+            goal,
+            kind: Kind::Lost,
+            start,
+            end,
+            found: start + 120,
+            handled: None,
+            note: String::new(),
+        };
+        let name = |goal: Goal| match goal {
+            Goal::Device(n) => format!("PC-{n}"),
+            Goal::Internet => "internet".into(),
+            Goal::Gateway => "gateway".into(),
+        };
+        let say = |all: &[Outage]| {
+            let i = incidents(all);
+            (incident(&i[0], &name, None, 10_000), sentence(&i[0], &name, 10_000))
+        };
+        let many: Vec<Outage> =
+            (1..=5).map(|n| lost(n, Goal::Device(n), 1_000, Some(1_240))).collect();
+        let (told, line) = say(&many);
+        assert_eq!(told.title, "5 thiết bị mất cùng lúc");
+        assert!(told.about.starts_with("PC-1, PC-2, PC-3 và 2 thiết bị khác. Có thể"), "{told:?}");
+        assert!(line.starts_with("5 thiết bị mất kết nối 4 phút, từ "), "{line}");
+        let gateway = [lost(1, Goal::Gateway, 0, None), lost(2, Goal::Internet, 60, None),
+            lost(3, Goal::Device(3), 60, None)];
+        let (told, line) = say(&gateway);
+        assert_eq!(told.title, "Gateway không trả lời");
+        assert_eq!(told.about, "Internet và 1 thiết bị mất cùng lúc.");
+        assert!(line.ends_with("chưa có lại."));
+        assert!(say(&gateway[1..2]).0.about.starts_with("Gateway vẫn trả lời"));
+        assert_eq!(say(&many[..1]).0.about, "Các thiết bị khác vẫn trả lời.");
+        assert_eq!(say(&many[..2]).0.about, "Mất cùng PC-1.");
+    }
+}

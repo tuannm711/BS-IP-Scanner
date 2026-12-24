@@ -40,6 +40,17 @@ pub struct Settings {
     pub lock_with_windows: bool,
     /// How long a copied password stays in the clipboard.
     pub clip_seconds: u32,
+    /// How long outages and measured hours are kept.
+    pub history_days: u32,
+    /// Show the icon in the corner of the screen while monitoring is on.
+    pub tray: bool,
+    /// Send notices with a bot of Telegram.
+    pub telegram: bool,
+    /// The token of the bot, as Windows encrypted it for this computer.
+    pub telegram_token: String,
+    pub telegram_to: String,
+    /// Say what a device is instead of its name.
+    pub telegram_types: bool,
     /// The site that was open last.
     pub site: i64,
 }
@@ -63,6 +74,12 @@ impl Default for Settings {
             lock_minutes: 5,
             lock_with_windows: true,
             clip_seconds: 30,
+            history_days: 365,
+            tray: true,
+            telegram: false,
+            telegram_token: String::new(),
+            telegram_to: String::new(),
+            telegram_types: false,
             site: 0,
         }
     }
@@ -98,6 +115,9 @@ impl Settings {
         flag("identify", &mut s.identify);
         flag("delete_old_scans", &mut s.delete_old_scans);
         flag("lock_with_windows", &mut s.lock_with_windows);
+        flag("tray", &mut s.tray);
+        flag("telegram", &mut s.telegram);
+        flag("telegram_types", &mut s.telegram_types);
         let number = |key: &str, min: u32, max: u32, target: &mut u32| {
             if let Some(n) = read(key).and_then(|text| text.parse::<u32>().ok()) {
                 *target = n.clamp(min, max);
@@ -110,9 +130,12 @@ impl Settings {
         number("keep_days", 1, 9_999, &mut s.keep_days);
         number("lock_minutes", 1, 60, &mut s.lock_minutes);
         number("clip_seconds", 10, 120, &mut s.clip_seconds);
+        number("history_days", 30, 3_650, &mut s.history_days);
         pick(&THEMES, &read("theme").unwrap_or_default(), &mut s.theme);
         pick(&PORTS, &read("ports").unwrap_or_default(), &mut s.ports);
         s.custom_ports = read("custom_ports").unwrap_or_default();
+        s.telegram_token = read("telegram_token").unwrap_or_default();
+        s.telegram_to = read("telegram_to").unwrap_or_default();
         s.site = read("site").and_then(|text| text.parse().ok()).unwrap_or_default();
         s
     }
@@ -136,6 +159,12 @@ impl Settings {
             ("lock_minutes", self.lock_minutes.to_string()),
             ("lock_with_windows", flag(self.lock_with_windows)),
             ("clip_seconds", self.clip_seconds.to_string()),
+            ("history_days", self.history_days.to_string()),
+            ("tray", flag(self.tray)),
+            ("telegram", flag(self.telegram)),
+            ("telegram_token", self.telegram_token.clone()),
+            ("telegram_to", self.telegram_to.clone()),
+            ("telegram_types", flag(self.telegram_types)),
             ("site", self.site.to_string()),
         ]
     }
@@ -187,6 +216,12 @@ mod tests {
             lock_minutes: 15,
             lock_with_windows: false,
             clip_seconds: 60,
+            history_days: 90,
+            tray: false,
+            telegram: true,
+            telegram_token: "00ff".into(),
+            telegram_to: "123".into(),
+            telegram_types: true,
             site: 7,
         };
         let saved: HashMap<_, _> = s.save().into_iter().collect();
@@ -198,7 +233,10 @@ mod tests {
     #[test]
     fn damaged_settings_do_no_harm() {
         let broken = Settings::load(|_| Some("??".into()));
-        let expected = Settings { custom_ports: "??".into(), ..Settings::default() };
+        let text = || "??".to_string();
+        let (custom_ports, telegram_token, telegram_to) = (text(), text(), text());
+        let expected =
+            Settings { custom_ports, telegram_token, telegram_to, ..Settings::default() };
         assert_eq!(broken, expected);
         assert_eq!(Settings::load(|_| Some("999999999".into())).per_host, 32);
     }
