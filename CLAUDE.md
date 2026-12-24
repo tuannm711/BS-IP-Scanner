@@ -1,7 +1,7 @@
 # Project rules
 
 SmartIPScan: a Windows network scanner in Rust. `crates/sis-core` is the engine (no UI).
-Specification: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`.
+Specification: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`. Open checks: `docs/open-checks.md`.
 
 ## Workflow
 
