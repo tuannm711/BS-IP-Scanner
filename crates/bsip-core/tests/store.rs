@@ -62,6 +62,7 @@ fn sites_keep_everything() {
     let range = |a: &str, b: &str| Range { include: a.into(), exclude: b.into() };
     let mut site = Site {
         id: 0,
+        key: 0,
         name: "Văn phòng chính".into(),
         notes: "Tầng 1".into(),
         gateway_ip: Some(ip(1)),
@@ -70,6 +71,7 @@ fn sites_keep_everything() {
         vlans: vec![Vlan { number: 20, name: "Kho".into(), ..Vlan::default() }],
     };
     site.id = store.save_site(&site).unwrap();
+    site.key = store.sites().unwrap()[0].key;
     assert_eq!(store.sites().unwrap(), [site.clone()]);
 
     site.ranges.remove(0);
@@ -446,4 +448,123 @@ fn two_scans_are_compared() {
     let changes = compare(&side(1), &side(0));
     assert_eq!((changes.len(), &changes[0].what, changes[0].ip), (1, &What::New, ip(2)));
     assert_eq!(store.side(99).unwrap(), None);
+}
+
+mod profiles {
+    use super::*;
+    use bsip_core::profile::vault::{Cost, Vault};
+    use bsip_core::profile::{Contact, Customer, FileInfo, Profile, Wifi};
+    use bsip_core::store::{Files, StoreError};
+
+    const QUICK: Cost = Cost { kib: 8, passes: 1 };
+
+    fn customer(name: &str) -> Customer {
+        let mut c = Customer::new(name);
+        c.contacts.push(Contact { name: "Zebulon".into(), ..Contact::default() });
+        let mut p = Profile::new(1, "Quarterdeck");
+        let password = "Hollyhock-77".into();
+        p.network.wifi.push(Wifi { name: "Marigold".into(), password, ..Wifi::default() });
+        p.files.push(FileInfo { id: 77, name: "blueprint.cfg".into(), ..FileInfo::default() });
+        c.profiles.push(p);
+        c
+    }
+
+    fn with_file() -> Files {
+        Files { add: vec![(77, b"Snapdragon content".to_vec().into())], remove: vec![] }
+    }
+
+    #[test]
+    fn customers_come_back_after_the_app_was_closed() {
+        let dir = Folder::new("vault");
+        let mut store = dir.open();
+        assert!(store.vault_header().unwrap().is_none());
+        let (header, vault, _) = Vault::create("correct horse", QUICK).unwrap();
+        store.create_vault(&header).unwrap();
+        assert!(store.create_vault(&header).is_err(), "never over an old one");
+        let (b, a) = (customer("Beta"), customer("alpha"));
+        store.save_customer(&vault, &b, &with_file()).unwrap();
+        store.save_customer(&vault, &a, &Files::default()).unwrap();
+        store.set_draft(&vault, Some(&b)).unwrap();
+        drop(store);
+
+        let mut store = dir.open();
+        let header = store.vault_header().unwrap().unwrap();
+        assert!(Vault::open(&header, "wrong horse").is_err());
+        let vault = Vault::open(&header, "correct horse").unwrap();
+        assert_eq!(store.customers(&vault).unwrap(), (vec![a, b.clone()], 0));
+        assert_eq!(store.file(&vault, 77).unwrap().as_slice(), b"Snapdragon content");
+        assert_eq!(store.draft(&vault).unwrap(), Some(b.clone()));
+        store.set_draft(&vault, None).unwrap();
+        assert_eq!(store.draft(&vault).unwrap(), None);
+        store.delete_customer(&b).unwrap();
+        assert_eq!(store.customers(&vault).unwrap().0.len(), 1);
+        assert!(matches!(store.file(&vault, 77), Err(StoreError::Vault(_))));
+    }
+
+    #[test]
+    fn nothing_can_be_read_in_the_files() {
+        let dir = Folder::new("vault-secret");
+        let mut store = dir.open();
+        let password = "correct horse";
+        let (header, vault, recovery) = Vault::create(password, QUICK).unwrap();
+        store.create_vault(&header).unwrap();
+        let c = customer("Periwinkle");
+        store.save_customer(&vault, &c, &with_file()).unwrap();
+        store.set_draft(&vault, Some(&c)).unwrap();
+        let words = [
+            password, "Periwinkle", "Zebulon", "Quarterdeck", "Marigold", "Hollyhock",
+            "blueprint", "Snapdragon", &recovery.text(), &recovery.text().replace('-', ""),
+        ];
+        let look = || {
+            let mut size = 0;
+            for entry in std::fs::read_dir(&dir.0).unwrap() {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap_or_default();
+                size += bytes.len();
+                for word in words {
+                    let wide: Vec<u8> = word.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    for text in [word.as_bytes(), &wide] {
+                        assert!(!bytes.windows(text.len()).any(|w| w == text), "{word}");
+                    }
+                }
+            }
+            size
+        };
+        assert!(look() > 0, "with the log of the open database");
+        drop(store);
+        look();
+    }
+
+    #[test]
+    fn a_replaced_key_is_gone_from_the_files() {
+        let dir = Folder::new("vault-key");
+        let store = dir.open();
+        let (mut header, vault, _) = Vault::create("old", QUICK).unwrap();
+        store.create_vault(&header).unwrap();
+        let old = header.password.sealed.0.clone();
+        vault.set_password(&mut header, "new", QUICK).unwrap();
+        store.change_vault(&header).unwrap();
+        for entry in std::fs::read_dir(&dir.0).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap_or_default();
+            assert!(!bytes.windows(old.len()).any(|w| w == old), "the old wrapped key is left");
+        }
+        let (stranger, ..) = Vault::create("x", QUICK).unwrap();
+        assert!(store.change_vault(&stranger).is_err(), "its blocks could not be read any more");
+    }
+
+    #[test]
+    fn a_new_site_never_takes_the_profile_of_a_deleted_one() {
+        let dir = Folder::new("vault-site");
+        let mut store = dir.open();
+        let first = new_site(&mut store, "A");
+        let key = store.sites().unwrap()[0].key;
+        store.delete_site(first).unwrap();
+        let second = new_site(&mut store, "B");
+        assert_eq!(first, second, "SQLite gives the id again");
+        let mut site = store.sites().unwrap().remove(0);
+        assert!(site.key != 0 && site.key != key);
+        let kept = site.key;
+        site.name = "C".into();
+        store.save_site(&site).unwrap();
+        assert_eq!(store.sites().unwrap()[0].key, kept);
+    }
 }

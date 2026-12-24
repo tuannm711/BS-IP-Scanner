@@ -11,3 +11,6 @@ Checks that need the owner, a real network or another computer. All of them must
 | Ping and traceroute | Ask the owner first. Ping the gateway and one outside address for a minute, trace the outside address, and compare with `ping` and `tracert` | 2026-12-24 |
 | The exe on a clean computer | Start `dist\BSIPScanner.exe` on a Windows 10 and a Windows 11 without development tools | 2026-12-24 |
 | 5,000 devices | Scroll the tables with 5,000 devices; it must stay smooth (section 14, point 3) | 2026-12-24 |
+| Clipboard history | Copy a password, press Win+V: it must not be listed. After 30 seconds nothing can be pasted | 2026-12-24 |
+| A real printer | Print the handover sheet and the recovery key on A4; nothing may be cut off at the edges | 2026-12-24 |
+| Windows lock | Open the profiles, start an edit, press Win+L, sign in again: the profiles are locked and the edit is offered again | 2026-12-24 |

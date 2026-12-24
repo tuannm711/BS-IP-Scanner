@@ -1,6 +1,8 @@
 //! Everything that takes time: the database on one thread, a scan on others. The window sends
 //! commands and gets messages, and never waits.
 
+use crate::attach;
+use crate::book::{self, Ask, News as BookNews, Shared};
 use crate::i18n::now;
 use crate::measure::{self, News};
 use crate::network::{connections, Connection, Network};
@@ -45,6 +47,8 @@ enum Cmd {
     Finish(Box<Finish>),
     Identify(i64, Box<ScanOptions>, Vec<(i64, Host)>),
     Compare(i64, i64),
+    /// Something about the customer profiles.
+    Book(Box<Ask>),
     /// The hosts that were asked again, and what they said.
     Told(i64, Vec<(i64, Host)>, Clues),
     Close,
@@ -106,6 +110,7 @@ pub enum Msg {
     /// What is different between two scans.
     Compared { before: i64, after: i64, changes: Vec<Change> },
     Measured(News),
+    Book(BookNews),
     /// The name of the file that was written, nothing when the user left the dialog.
     Exported(Result<Option<String>, String>),
     /// A Wake-on-LAN packet was sent, or why not.
@@ -120,6 +125,7 @@ pub struct Opened {
     pub settings: Settings,
     pub sites: Vec<Site>,
     pub numbers: HashMap<i64, SiteNumbers>,
+    pub book: Shared,
 }
 
 /// Sends messages to the window and wakes it up.
@@ -141,6 +147,9 @@ pub struct Worker {
     out: Out,
     network: Arc<dyn Network>,
     thread: Option<std::thread::JoinHandle<()>>,
+    book: Shared,
+    /// Ends the guard of the profiles when it is dropped.
+    guard: Option<(Sender<()>, std::thread::JoinHandle<()>)>,
 }
 
 impl Worker {
@@ -157,12 +166,20 @@ impl Worker {
             Keeper { out: out.clone(), network: network.clone(), tx: tx.clone(), error: None };
         let thread = std::thread::spawn(move || match open(&path) {
             Ok((mut store, start)) => {
+                let book = start.book.clone();
                 let _ = opened_tx.send(Ok(start));
                 for cmd in commands {
                     if matches!(cmd, Cmd::Close) {
                         break;
                     }
-                    if let Err(e) = keeper.handle(&mut store, cmd) {
+                    let done = match cmd {
+                        Cmd::Book(ask) => {
+                            keeper.profiles(&mut store, &book, *ask);
+                            Ok(())
+                        }
+                        cmd => keeper.handle(&mut store, cmd),
+                    };
+                    if let Err(e) = done {
                         keeper.out.send(Msg::Failed(e.to_string()));
                     }
                 }
@@ -172,7 +189,33 @@ impl Worker {
             }
         });
         let start = opened.recv().expect("the thread answers before it ends")?;
-        Ok((Self { tx, out, network, thread: Some(thread) }, messages, start))
+        let book = start.book.clone();
+        let (stop, stopped) = channel();
+        let guard = {
+            let (book, tx, out) = (book.clone(), tx.clone(), out.clone());
+            std::thread::spawn(move || {
+                // Copies that a crash has left behind.
+                attach::remove_all();
+                let send = |ask| drop(tx.send(Cmd::Book(Box::new(ask))));
+                book::guard(&book, &stopped, send, |news| out.send(Msg::Book(news)));
+            })
+        };
+        let guard = Some((stop, guard));
+        Ok((Self { tx, out, network, thread: Some(thread), book, guard }, messages, start))
+    }
+
+    /// [`Msg::Book`] brings the answer.
+    pub fn ask(&self, ask: Ask) {
+        self.send(Cmd::Book(Box::new(ask)));
+    }
+
+    /// Something for the profiles that needs a dialog of Windows or a file, on its own thread.
+    pub fn aside(&self, work: impl FnOnce(&dyn Fn(Ask), &dyn Fn(BookNews)) + Send + 'static) {
+        let (tx, out) = (self.tx.clone(), self.out.clone());
+        std::thread::spawn(move || {
+            let send = |ask| drop(tx.send(Cmd::Book(Box::new(ask))));
+            work(&send, &|news| out.send(Msg::Book(news)));
+        });
     }
 
     fn send(&self, cmd: Cmd) {
@@ -274,6 +317,15 @@ impl Worker {
 impl Drop for Worker {
     /// Waits until everything sent before is saved.
     fn drop(&mut self) {
+        if let Some((stop, guard)) = self.guard.take() {
+            drop(stop);
+            let _ = guard.join();
+        }
+        let draft = self.book.close();
+        draft.into_iter().for_each(|ask| self.ask(ask));
+        if let Some(clip) = self.book.lock().clip.take() {
+            clip.clear();
+        }
         self.send(Cmd::Close);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -291,7 +343,8 @@ fn open(path: &std::path::Path) -> Result<(Store, Opened), StoreError> {
         store.delete_scans_before(now() - i64::from(settings.keep_days) * DAY)?;
     }
     let (sites, numbers) = (store.sites()?, store.site_numbers()?);
-    Ok((store, Opened { settings, sites, numbers }))
+    let book = Shared::new(book::load(&store)?);
+    Ok((store, Opened { settings, sites, numbers, book }))
 }
 
 /// Works on the thread that owns the database.
@@ -304,9 +357,23 @@ struct Keeper {
 }
 
 impl Keeper {
+    fn profiles(&self, store: &mut Store, book: &Shared, ask: Ask) {
+        let imports = matches!(ask, Ask::Import(..));
+        let tell = |news| self.out.send(Msg::Book(news));
+        if let Err(e) = book::answer(store, book, ask, &tell) {
+            tell(BookNews::Failed(e.to_string()));
+        }
+        // It may have created sites.
+        if imports {
+            if let Err(e) = self.send_sites(store) {
+                self.out.send(Msg::Failed(e.to_string()));
+            }
+        }
+    }
+
     fn handle(&mut self, store: &mut Store, cmd: Cmd) -> Result<(), StoreError> {
         match cmd {
-            Cmd::Close => {}
+            Cmd::Close | Cmd::Book(_) => {}
             Cmd::Load(site) => self.send_data(store, site)?,
             Cmd::SaveSite(site) => {
                 let id = store.save_site(&site)?;

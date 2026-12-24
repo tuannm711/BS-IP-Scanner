@@ -13,6 +13,7 @@ pub mod net;
 pub mod netbios;
 pub mod oui;
 pub mod probe;
+pub mod profile;
 pub mod scan;
 pub mod site;
 pub mod store;

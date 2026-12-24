@@ -2,6 +2,9 @@
 //! BS IP Scanner, the window. The engine is in `bsip-core`.
 
 mod app;
+mod attach;
+mod book;
+mod clip;
 #[cfg(debug_assertions)]
 mod demo;
 mod i18n;
@@ -11,9 +14,11 @@ mod measure;
 mod model;
 mod network;
 mod open;
+mod print;
 mod save;
 mod screens;
 mod settings;
+mod sheet;
 #[cfg(debug_assertions)]
 mod shot;
 mod theme;
@@ -48,7 +53,7 @@ fn lock(folder: &std::path::Path) -> Option<std::fs::File> {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 

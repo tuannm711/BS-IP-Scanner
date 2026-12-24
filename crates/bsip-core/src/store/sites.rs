@@ -35,6 +35,7 @@ impl Store {
             .query_map([], |r| {
                 Ok(Site {
                     id: r.get("id")?,
+                    key: r.get("key")?,
                     name: r.get("name")?,
                     notes: r.get("notes")?,
                     gateway_ip: maybe_ip(r, "gateway_ip")?,
@@ -68,13 +69,15 @@ impl Store {
         Ok(sites)
     }
 
-    /// Saves a new site (id 0) or replaces a saved one, and returns its id.
+    /// Saves a new site (id 0) or replaces a saved one, and returns its id. The key is made
+    /// here and never changes.
     pub fn save_site(&mut self, site: &Site) -> Result<i64> {
         let tx = self.db.transaction()?;
         let gateway = (site.gateway_ip.map(u32::from), site.gateway_mac.map(|m| m.to_string()));
         let id = if site.id == 0 {
             tx.execute(
-                "INSERT INTO site (name, notes, gateway_ip, gateway_mac) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO site (name, notes, gateway_ip, gateway_mac, key)
+                 VALUES (?1, ?2, ?3, ?4, random())",
                 params![site.name, site.notes, gateway.0, gateway.1],
             )?;
             tx.last_insert_rowid()

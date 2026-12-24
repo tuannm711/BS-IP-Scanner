@@ -24,6 +24,8 @@ pub struct Vlan {
 pub struct Site {
     /// 0 until the site is saved.
     pub id: i64,
+    /// A random number that no other site ever gets. Ids are given again after a deletion.
+    pub key: i64,
     pub name: String,
     pub notes: String,
     pub gateway_ip: Option<Ipv4Addr>,

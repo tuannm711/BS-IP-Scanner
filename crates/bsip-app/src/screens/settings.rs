@@ -10,7 +10,7 @@ use bsip_core::target::{parse_ports, COMMON_PORTS};
 use eframe::egui::{vec2, CornerRadius, Frame, Margin, Sense, Ui};
 
 /// One setting: name and explanation at the left, its control at the right.
-fn setting(ui: &mut Ui, name: &str, about: &str, add: impl FnOnce(&mut Ui)) {
+pub fn setting(ui: &mut Ui, name: &str, about: &str, add: impl FnOnce(&mut Ui)) {
     let p = pal();
     let height = if about.is_empty() { 40.0 } else { 50.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -27,7 +27,7 @@ fn setting(ui: &mut Ui, name: &str, about: &str, add: impl FnOnce(&mut Ui)) {
     theme::text(ui.painter(), at, room, about, theme::regular(12.5), p.text2);
 }
 
-fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+pub fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -48,6 +48,7 @@ impl App {
             ui.columns(2, |columns| {
                 self.settings_left(&mut columns[0]);
                 self.settings_right(&mut columns[1]);
+                self.profile_settings(&mut columns[1]);
             });
         });
     }

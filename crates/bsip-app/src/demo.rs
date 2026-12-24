@@ -9,9 +9,14 @@ use bsip_core::identify::{observed, Clue, Field, Question};
 use bsip_core::mac::Mac;
 use bsip_core::net::Adapter;
 use bsip_core::probe::{Echo, Names, PingReply, Prober};
+use bsip_core::profile::vault::{Cost, Vault};
+use bsip_core::profile::{
+    history, new_id, Account, Contact, Customer, Dhcp, FileInfo, Forward, Internet, Item,
+    Network as Settings, Profile, Remote, Wifi,
+};
 use bsip_core::scan::Host;
 use bsip_core::site::{Range, Site, Vlan};
-use bsip_core::store::{Status, Store, StoreError};
+use bsip_core::store::{Files, Status, Store, StoreError};
 use bsip_core::target::{parse_targets, COMMON_PORTS};
 use std::io;
 use std::net::Ipv4Addr;
@@ -226,12 +231,19 @@ pub fn fill_minute(targets: &mut [Target]) {
     }
 }
 
-/// `BSIP_DEMO=1` opens a filled office, `new` an empty app, `elsewhere` the wrong place.
+/// The master password of the made-up profiles.
+pub const PASSWORD: &str = "mot cau de thu phan mem";
+
+/// `BSIP_DEMO=1` opens a filled office, `new` an empty app, `elsewhere` the wrong place, and
+/// `first` an office before the first master password.
 pub fn from_env(folder: &Path) -> Option<Demo> {
     let kind = std::env::var("BSIP_DEMO").ok()?;
     let path = folder.join("bs-ip-scanner.db");
     if kind != "new" && !path.exists() {
         fill(&path).expect("the demonstration can be saved");
+        if kind != "first" {
+            fill_profiles(&path).expect("the demonstration can be saved");
+        }
     }
     Some(Demo { elsewhere: kind == "elsewhere", quick: false })
 }
@@ -322,4 +334,201 @@ pub fn fill(path: &Path) -> bsip_core::store::Result<()> {
     }
     scan(&mut store, all(&is_online), now() - 600)?;
     Ok(())
+}
+
+/// A change of a profile that its history remembers.
+type Step = fn(&mut Profile);
+
+fn change_all(customer: &mut Customer, change: impl Fn(&mut Profile)) {
+    customer.profiles.iter_mut().for_each(change);
+}
+
+/// Two customers with their profiles, encrypted with [`PASSWORD`]. Everything is invented.
+pub fn fill_profiles(path: &Path) -> bsip_core::store::Result<()> {
+    let mut store = Store::open(path)?;
+    store.save_site(&Site { name: "Phòng khám Quận 3".into(), ..Site::default() })?;
+    let sites = store.sites()?;
+    let key = |name: &str| sites.iter().find(|s| s.name == name).map_or(0, |s| s.key);
+    let (header, vault, _) = Vault::create(PASSWORD, Cost { kib: 64, passes: 1 })?;
+    store.create_vault(&header)?;
+    let day = 86_400;
+    store.set_setting("master_password_time", &(now() - 40 * day).to_string())?;
+    store.set_setting("profile_backup_time", &(now() - 4 * day).to_string())?;
+
+    let contact = |name: &str, role: &str, phone: &str, email: &str| Contact {
+        id: new_id(),
+        name: name.into(),
+        role: role.into(),
+        phone: phone.into(),
+        email: email.into(),
+    };
+    let account = |user: &str, password: &str, pinned| Account {
+        id: new_id(),
+        user: user.into(),
+        password: password.into(),
+        pinned,
+        ..Account::default()
+    };
+    let devices = store.devices(sites.iter().find(|s| s.key == key("Văn phòng chính"))
+        .map_or(0, |s| s.id))?;
+    let item = |n: u8, name: &str, model: &str, place: &str, accounts: Vec<Account>| Item {
+        id: new_id(),
+        linked: true,
+        mac: devices.iter().find(|d| d.ip == ip(n)).and_then(|d| d.mac)
+            .map(|m| m.to_string()).unwrap_or_default(),
+        name: name.into(),
+        model: model.into(),
+        place: place.into(),
+        address: ip(n).to_string(),
+        accounts,
+        ..Item::default()
+    };
+    let wifi = |name: &str, password: &str, vlan: &str, pinned| Wifi {
+        id: new_id(),
+        name: name.into(),
+        password: password.into(),
+        security: "WPA2/WPA3".into(),
+        vlan: vlan.into(),
+        pinned,
+    };
+
+    let mut office = Profile::new(key("Văn phòng chính"), "Văn phòng chính");
+    office.installed = "12/03/2025".into();
+    office.installer = "Tổ kỹ thuật 1".into();
+    office.warranty = crate::i18n::date(now() + 78 * day);
+    office.notes = "Tủ mạng ở phòng kỹ thuật tầng 1, chìa khoá gửi lễ tân. Camera ghi hình 15 \
+                    ngày. Hẹn vệ sinh tủ mạng 6 tháng một lần."
+        .into();
+    office.lines.push(Internet {
+        id: new_id(),
+        provider: "Nhà mạng Mẫu".into(),
+        contract: "HD-000123".into(),
+        support: "1800 0000".into(),
+        plan: "Doanh nghiệp 300 Mbps".into(),
+        way: "PPPoE".into(),
+        vlan: "35".into(),
+        user: "minhphat_ftth".into(),
+        password: "mau-PPPoE-cu".into(),
+        address: "203.0.113.25".into(),
+        gateway: "203.0.113.1".into(),
+        dns: "203.0.113.53".into(),
+        notes: "Modem để chế độ bridge, router quay số.".into(),
+        pinned: true,
+        ..Internet::default()
+    });
+    let mut router = item(1, "GW-VIGOR", "Vigor2927", "Tủ mạng tầng 1",
+        vec![account("admin", "mau-GW-cu", true)]);
+    router.serial = "MAU-0001".into();
+    router.web = "https://192.168.1.1".into();
+    router.notes = "Lịch khởi động lại: Chủ nhật 3 giờ sáng.".into();
+    let mut access = item(63, "AP-TANG-2", "U6-Lite", "Trần hành lang tầng 2", vec![]);
+    access.accounts.push(account("quanly", "mau-AP", false));
+    office.items = vec![
+        router,
+        item(2, "SW-TANG-1", "Catalyst 2960", "Tủ mạng tầng 1",
+            vec![account("admin", "mau-SW", false)]),
+        access,
+        item(15, "NAS-BACKUP", "DS920+", "Phòng kỹ thuật",
+            vec![account("admin", "mau-NAS", true), account("saoluu", "mau-NAS-2", false)]),
+        item(34, "CAM-CONG", "DS-2CD2143G2-I", "Cổng chính",
+            vec![account("admin", "mau-CAM", false)]),
+        item(50, "IN-KETOAN", "LaserJet M404dn", "Phòng kế toán", vec![]),
+        item(10, "SRV-FILE01", "PowerEdge T150", "Phòng kỹ thuật", vec![]),
+        item(24, "LAPTOP-GIAMDOC", "ThinkPad X1", "Phòng giám đốc", vec![]),
+        Item {
+            id: new_id(),
+            name: "UPS tủ mạng".into(),
+            model: "Smart-UPS 1000".into(),
+            place: "Tủ mạng tầng 1".into(),
+            ..Item::default()
+        },
+    ];
+    let range = |vlan: &str, range: &str| Dhcp {
+        id: new_id(),
+        vlan: vlan.into(),
+        range: range.into(),
+    };
+    let open = |outside: &str, inside: &str| Forward {
+        id: new_id(),
+        outside: outside.into(),
+        inside: inside.into(),
+    };
+    office.network = Settings {
+        wifi: vec![
+            wifi("MinhPhat-NoiBo", "mau-Wifi-cu", "1", true),
+            wifi("MinhPhat-Khach", "mau-Khach-24", "40", true),
+            wifi("MinhPhat-Kho", "mau-Kho-24", "20", false),
+        ],
+        dhcp: vec![
+            range("1", "192.168.1.100 - 192.168.1.200"),
+            range("20", "192.168.20.50 - 192.168.20.99"),
+            range("40", "192.168.40.10 - 192.168.40.250"),
+        ],
+        forwards: vec![open("TCP 8000", "192.168.1.34:8000"), open("TCP 443", "192.168.1.15:443")],
+        remote: Remote {
+            way: "VPN IKEv2 tới router".into(),
+            host: "minhphat.example.net".into(),
+            user: "kythuat".into(),
+            password: "mau-VPN".into(),
+            pinned: true,
+        },
+    };
+    let mut files = Files::default();
+    let names = ["vigor2927-2026-11-02.cfg", "so-do-mang.png", "tu-mang-tang-1.jpg",
+        "bien-ban-nghiem-thu.pdf", "sw-tang-1.txt"];
+    for (n, name) in names.into_iter().enumerate() {
+        let id = new_id();
+        let content = vec![b'x'; 24_000 * (n + 1) + 700];
+        let size = content.len() as u64;
+        let item = [office.items[0].id, 0, 0, 0, office.items[1].id][n];
+        let added = now() - (50 + 30 * n as i64) * day;
+        office.files.push(FileInfo { id, name: name.into(), size, added, item });
+        files.add.push((id, content.into()));
+    }
+    let mut store_room = Profile::new(key("Kho Bình Dương"), "Kho Bình Dương");
+    store_room.installed = "20/08/2025".into();
+    store_room.items = vec![Item { id: new_id(), name: "GW-KHO".into(), address: "10.10.0.1".into(),
+        accounts: vec![account("admin", "mau-GW-KHO", false)], ..Item::default() }];
+
+    let mut firm = Customer::new("Công ty Minh Phát");
+    firm.address = "25 đường Số Mẫu, Quận 1".into();
+    firm.contacts = vec![
+        contact("Chị Lan", "Kế toán trưởng", "0900 000 001", "lan@example.com"),
+        contact("Anh Bình", "Quản lý kho", "0900 000 002", "binh@example.com"),
+    ];
+    firm.profiles = vec![office, store_room];
+    history::note(None, &mut firm, now() - 280 * day);
+    let steps: [(i64, Step); 3] = [
+        (120, |p| {
+            let wifi = p.network.wifi.iter_mut().take(1);
+            wifi.for_each(|w| w.password = "mau-Wifi-25".into());
+        }),
+        (60, |p| {
+            p.lines.iter_mut().for_each(|l| {
+                l.password = "mau-PPPoE".into();
+                l.plan = "Doanh nghiệp 500 Mbps".into();
+            });
+        }),
+        (6, |p| {
+            let router = p.items.iter_mut().find(|i| i.name == "GW-VIGOR");
+            router.into_iter().flat_map(|i| &mut i.accounts).for_each(|a| {
+                a.password = "mau-GW-moi".into();
+            });
+        }),
+    ];
+    for (days, step) in steps {
+        let before = firm.clone();
+        change_all(&mut firm, step);
+        history::note(Some(&before), &mut firm, now() - days * day);
+    }
+    let mut restaurant = Customer::new("Nhà hàng Sông Hàn");
+    restaurant.address = "8 đường Ví Dụ, Đà Nẵng".into();
+    restaurant.contacts = vec![contact("Anh Phúc", "Chủ quán", "0900 000 003", "")];
+    let mut branch = Profile::new(key("Chi nhánh Đà Nẵng"), "Chi nhánh Đà Nẵng");
+    branch.installed = "05/06/2025".into();
+    branch.network.wifi = vec![wifi("SongHan-Khach", "mau-SongHan", "", true)];
+    restaurant.profiles = vec![branch];
+    history::note(None, &mut restaurant, now() - 200 * day);
+    store.save_customer(&vault, &firm, &files)?;
+    store.save_customer(&vault, &restaurant, &Files::default())
 }

@@ -4,20 +4,27 @@ mod clues;
 mod devices;
 mod scans;
 mod sites;
+mod vault;
 
 pub use devices::{HandledFinding, OpenFinding};
 pub use scans::{Hosts, Scan, ScanLine, Sighting, Status, Summary};
 pub use sites::SiteNumbers;
+pub use vault::Files;
 
 use crate::mac::Mac;
+use crate::profile::vault::VaultError;
 use rusqlite::{Connection, OptionalExtension, Row};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 /// One entry per schema version. Never change an entry that was released; add a new one.
-const MIGRATIONS: &[&str] =
-    &[include_str!("schema1.sql"), include_str!("schema2.sql"), include_str!("schema3.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema1.sql"),
+    include_str!("schema2.sql"),
+    include_str!("schema3.sql"),
+    include_str!("schema4.sql"),
+];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.
 const OLDEST_SQLITE: i32 = 3_024_000;
@@ -30,6 +37,8 @@ pub enum StoreError {
     NewerFile,
     Sqlite(rusqlite::Error),
     Io(io::Error),
+    /// The encrypted profiles cannot be opened.
+    Vault(VaultError),
 }
 
 impl fmt::Display for StoreError {
@@ -39,6 +48,7 @@ impl fmt::Display for StoreError {
             Self::NewerFile => write!(f, "the data was written by a newer version"),
             Self::Sqlite(e) => e.fmt(f),
             Self::Io(e) => e.fmt(f),
+            Self::Vault(e) => e.fmt(f),
         }
     }
 }
@@ -54,6 +64,12 @@ impl From<rusqlite::Error> for StoreError {
 impl From<io::Error> for StoreError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
+    }
+}
+
+impl From<VaultError> for StoreError {
+    fn from(e: VaultError) -> Self {
+        Self::Vault(e)
     }
 }
 
@@ -96,6 +112,8 @@ fn open_with(path: &Path, migrations: &[&str]) -> Result<Connection> {
     }
     db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
     db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+    // An old wrapped key must not stay behind in a free page.
+    db.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
     if 0 < version && version < migrations.len() {
         // Moves everything from the log into the file, so the copy is complete.
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;

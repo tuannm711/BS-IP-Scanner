@@ -3,6 +3,7 @@
 use crate::app::{App, Then};
 use crate::i18n::tr;
 use crate::model::Row;
+use crate::screens::profiles::Goal;
 use crate::theme::{menu_line, MenuItem, Tone};
 use crate::{icons, open, trf};
 use bsip_core::mac::Mac;
@@ -16,6 +17,8 @@ pub enum Do {
     Ssh,
     SharedFolders,
     Edit(i64),
+    /// Open it in the profile of the customer.
+    Profile(i64),
     Wake(Mac),
     CopyIp,
     CopyMac(Mac),
@@ -64,6 +67,9 @@ pub fn show(ui: &mut Ui, row: &Row, tested: &[u16]) -> Option<Do> {
     }
     menu_line(ui);
     item(ui, icons::EDIT, tr("Sửa thông tin", "Edit"), "", row.device.map(Do::Edit));
+    let below = tr("Tài khoản và mật khẩu đã cất", "The accounts that you keep");
+    let label = tr("Mở trong hồ sơ", "Open in the profile");
+    item(ui, icons::PROFILE, label, below, row.device.map(Do::Profile));
     let below = match row.mac {
         Some(_) => tr("Gửi Wake-on-LAN tới MAC này", "Sends Wake-on-LAN to its MAC address"),
         None => tr("Không biết MAC của máy này", "The MAC address is not known"),
@@ -88,6 +94,7 @@ impl App {
             Do::RemoteDesktop => open::remote_desktop(row.ip),
             Do::Ssh => open::ssh(row.ip),
             Do::SharedFolders => open::shared_folders(row.ip),
+            Do::Profile(device) => self.attempt(Then::Profile(Goal::Device(device))),
             Do::Edit(device) => self.attempt(Then::Show(device)),
             Do::Wake(mac) => self.worker.wake(mac),
         }

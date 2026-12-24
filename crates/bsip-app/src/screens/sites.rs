@@ -96,7 +96,10 @@ impl App {
         let width = if rest.width() < 1000.0 { 260.0 } else { 320.0 };
         let (left, right) = rest.split_left_right_at_x(rest.left() + width);
         self.site_cards(ui, left);
-        self.site_form(ui, right.with_min_x(right.left() + 16.0));
+        let mut right = right.with_min_x(right.left() + 16.0);
+        let card = line(&mut right, 66.0, 12.0);
+        self.site_profile(ui, card);
+        self.site_form(ui, right);
     }
 
     fn site_cards(&mut self, ui: &mut Ui, rect: Rect) {
