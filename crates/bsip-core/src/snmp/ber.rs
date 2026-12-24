@@ -108,7 +108,7 @@ impl<'a> Reader<'a> {
         self.0.is_empty()
     }
 
-    pub fn next(&mut self) -> Option<(u8, &'a [u8])> {
+    pub fn take(&mut self) -> Option<(u8, &'a [u8])> {
         let (tag, rest) = self.0.split_first()?;
         let (first, mut rest) = rest.split_first()?;
         let len = if *first < 128 {
@@ -131,7 +131,7 @@ impl<'a> Reader<'a> {
     }
 
     pub fn expect(&mut self, tag: u8) -> Option<&'a [u8]> {
-        self.next().filter(|(t, _)| *t == tag).map(|(_, c)| c)
+        self.take().filter(|(t, _)| *t == tag).map(|(_, c)| c)
     }
 
     pub fn inside(&mut self, tag: u8) -> Option<Reader<'a>> {
@@ -239,7 +239,7 @@ mod tests {
         for bad in [&[][..], &[4], &[4, 5, 1], &[4, 0x80, 0], &[4, 0x85, 1, 1, 1, 1, 1],
             &[4, 0x84, 0xFF, 0xFF, 0xFF, 0xFF, 0]]
         {
-            assert!(Reader(bad).next().is_none(), "{bad:?}");
+            assert!(Reader(bad).take().is_none(), "{bad:?}");
         }
     }
 }

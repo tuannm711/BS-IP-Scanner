@@ -39,7 +39,7 @@ pub struct Answer {
 }
 
 pub fn answer(reader: &mut Reader) -> Option<Answer> {
-    let (tag, contents) = reader.next()?;
+    let (tag, contents) = reader.take()?;
     if tag != RESPONSE && tag != REPORT {
         return None;
     }
@@ -50,7 +50,7 @@ pub fn answer(reader: &mut Reader) -> Option<Answer> {
     while !list.is_empty() {
         let mut one = list.inside(SEQUENCE)?;
         let name = read_oid(one.expect(OID)?)?;
-        let (tag, contents) = one.next()?;
+        let (tag, contents) = one.take()?;
         values.push((name, value(tag, contents)?));
     }
     Some(Answer { tag, id, error, values })

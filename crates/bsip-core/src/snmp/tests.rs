@@ -62,7 +62,7 @@ impl Device {
     }
 
     fn answer(&self, question: &[u8]) -> Option<Vec<u8>> {
-        let (tag, contents) = Reader(question).next()?;
+        let (tag, contents) = Reader(question).take()?;
         let mut r = Reader(contents);
         let (id, _, most) = (r.integer()?, r.integer()?, r.integer()?);
         let mut list = r.inside(SEQUENCE)?;
@@ -291,7 +291,7 @@ fn damaged_and_endless_answers_end() {
     let mut s = session(v2("only-read"), |p| {
         let mut r = Reader(p).inside(SEQUENCE).unwrap();
         let _ = (r.integer(), r.expect(OCTETS));
-        let id = Reader(r.next().unwrap().1).integer().unwrap();
+        let id = Reader(r.take().unwrap().1).integer().unwrap();
         let one = sequence(SEQUENCE, &[oid(&column().with(&[1])), integer(1)]);
         let list = sequence(SEQUENCE, &[one]);
         let answer = sequence(RESPONSE, &[integer(id), integer(0), integer(0), list]);
