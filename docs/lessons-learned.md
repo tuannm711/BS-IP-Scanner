@@ -120,6 +120,16 @@
 - **Fix:** `scripts/release.ps1` replaces these paths and stops when the name is still in the exe.
 - **Lesson:** search the finished file for private data, not only the source. Give out only the exe in `dist`.
 
+## L-18: a list that seemed complete
+
+- **Problem:** the list of types ended exactly after a line, so nothing showed that six more follow. A new
+  height changed nothing, because egui limits every popup to 400 points. Without that limit the list
+  covered the title bar.
+- **Fix:** `default_area_size` is larger, and `select_menu` counts the room itself and cuts the last line in
+  half.
+- **Lesson:** look at a list that scrolls in the smallest and in the normal window, and ask how the user
+  sees that it goes on.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

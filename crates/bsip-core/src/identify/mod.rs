@@ -56,7 +56,12 @@ impl Kind {
         KINDS.into_iter().map(|(kind, _)| kind)
     }
 
-    fn from_code(code: &str) -> Option<Self> {
+    /// The name in the rules and in the data file.
+    pub fn code(self) -> &'static str {
+        KINDS.iter().find(|(kind, _)| *kind == self).map_or("", |(_, code)| code)
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
         KINDS.iter().find(|(_, c)| *c == code).map(|(kind, _)| *kind)
     }
 

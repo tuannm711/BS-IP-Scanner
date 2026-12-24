@@ -121,6 +121,7 @@ mod tests {
             first_seen: 0,
             last_seen: 0,
             host: Some(host),
+            chosen: None,
             identity: Default::default(),
         };
         assert!(port(&row, 22, &[]).0);

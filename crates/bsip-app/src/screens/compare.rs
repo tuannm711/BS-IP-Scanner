@@ -1,6 +1,6 @@
 //! The second part of the Changes screen: what is different between two scans.
 
-use super::about::{kind_text, port_text, vendor_text};
+use super::about::{port_text, vendor_text};
 use super::{empty, foot, line, menu};
 use crate::app::App;
 use crate::i18n::{date_time, tr};
@@ -97,8 +97,8 @@ impl App {
             What::New => {
                 let what = row.map(|row| {
                     let vendor = vendor_text(row, self.site());
-                    match row.identity.kind {
-                        Some(_) => format!("{}, {vendor}", kind_text(&row.identity)),
+                    match row.kind() {
+                        Some(_) => format!("{}, {vendor}", row.kind_text()),
                         None => vendor,
                     }
                 });

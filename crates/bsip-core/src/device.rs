@@ -1,5 +1,6 @@
 //! A device the app remembers.
 
+use crate::identify::Kind;
 use crate::mac::Mac;
 use std::net::Ipv4Addr;
 
@@ -16,6 +17,8 @@ pub enum State {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Details {
     pub name: String,
+    /// The type, when the user knows better than the app.
+    pub kind: Option<Kind>,
     pub owner: String,
     pub location: String,
     pub notes: String,

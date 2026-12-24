@@ -3,6 +3,7 @@
 use crate::i18n::{is_english, tr};
 use crate::icons::{self, Icon};
 use crate::model::Row;
+use crate::theme::Basis;
 use crate::trf;
 use bsip_core::identify::{short_vendor, Clue, Confidence, Field, Found, Identity, Kind};
 use bsip_core::oui;
@@ -54,6 +55,62 @@ pub fn confidence_name(confidence: Confidence) -> &'static str {
     }
 }
 
+pub fn basis_name(basis: Basis) -> &'static str {
+    match basis {
+        Basis::Found(confidence) => confidence_name(confidence),
+        Basis::Chosen => tr("Bạn chọn", "Your choice"),
+    }
+}
+
+/// The type of a device: what the user chose, else what the app found.
+impl Row {
+    pub fn kind(&self) -> Option<Kind> {
+        self.chosen.or(self.identity.kind.as_ref().map(|k| k.value))
+    }
+
+    pub fn kind_text(&self) -> String {
+        match self.chosen {
+            Some(kind) => kind_name(kind).into(),
+            None => kind_text(&self.identity),
+        }
+    }
+
+    pub fn basis(&self) -> Option<Basis> {
+        let found = self.identity.kind.as_ref().map(|k| Basis::Found(k.confidence));
+        self.chosen.map(|_| Basis::Chosen).or(found)
+    }
+}
+
+/// What the app says itself about a type that the user chose.
+pub fn chosen_text(row: &Row) -> Option<String> {
+    let chosen = row.chosen?;
+    let found = kind_text(&row.identity);
+    Some(match &row.identity.kind {
+        None => tr(
+            "Bạn đã chọn loại này. Phần mềm chưa tự nhận ra được.",
+            "You chose this type. The app could not find it out itself.",
+        )
+        .into(),
+        Some(k) if k.value == chosen && k.or.is_none() => tr(
+            "Bạn đã chọn loại này, và phần mềm cũng nhận ra như vậy.",
+            "You chose this type, and the app thinks the same.",
+        )
+        .into(),
+        Some(k) if k.confidence == Confidence::Confirmed => trf!(
+            "Bạn đã chọn loại này. Phần mềm nhận ra là {}, và những lần quét sau không đổi lựa \
+             chọn của bạn.",
+            "You chose this type. The app found {}, and later scans do not change your choice.",
+            found
+        ),
+        Some(_) => trf!(
+            "Bạn đã chọn loại này. Phần mềm đoán là {}, và những lần quét sau không đổi lựa \
+             chọn của bạn.",
+            "You chose this type. The app guesses {}, and later scans do not change your choice.",
+            found
+        ),
+    })
+}
+
 /// What usually answers at a port. Nobody has checked what really does.
 fn port_name(port: u16) -> Option<&'static str> {
     Some(match port {
@@ -94,7 +151,7 @@ fn two(first: &str, or: Option<&str>) -> String {
     }
 }
 
-/// The type of a device, or that it is not known.
+/// The type that the app found, or that it is not known.
 pub fn kind_text(identity: &Identity) -> String {
     match &identity.kind {
         Some(f) => two(kind_name(f.value), f.or.map(kind_name)),

@@ -1,13 +1,13 @@
 //! What the tables and the address map show, worked out from the saved data and a running scan.
 
 use bsip_core::device::{Device, State};
-use bsip_core::identify::Identity;
+use bsip_core::identify::{Identity, Kind};
 use bsip_core::identity::{Index, Match};
 use bsip_core::mac::Mac;
 use bsip_core::oui;
 use bsip_core::scan::Host;
 use bsip_core::store::Sighting;
-use crate::screens::about::{found_text, kind_text};
+use crate::screens::about::found_text;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -40,6 +40,9 @@ pub struct Row {
     pub first_seen: i64,
     pub last_seen: i64,
     pub host: Option<Host>,
+    /// The type that the user chose.
+    pub chosen: Option<Kind>,
+    /// What the app found.
     pub identity: Arc<Identity>,
 }
 
@@ -54,10 +57,10 @@ impl Row {
             return true;
         }
         let vendor = self.mac.and_then(oui::vendor).unwrap_or_default();
-        let Identity { kind, vendor: maker, model, system, .. } = &*self.identity;
+        let Identity { vendor: maker, model, system, .. } = &*self.identity;
         let said = [maker, model, system].into_iter().flatten();
         let has = |text: &str| text.to_lowercase().contains(&search);
-        let kind = kind.is_some().then(|| kind_text(&self.identity));
+        let kind = self.kind().map(|_| self.kind_text());
         if said.map(found_text).chain(kind).any(|t| has(&t)) {
             return true;
         }
@@ -109,6 +112,7 @@ pub fn rows(devices: &[Device], picture: &[Sighting], identities: &Identities) -
             first_seen: device.map_or(s.time, |d| d.first_seen),
             last_seen: s.time,
             host: Some(s.host.clone()),
+            chosen: device.and_then(|d| d.details.kind),
             identity: identities.of(s.device, Some(s.host.ip)),
         });
     }
@@ -123,6 +127,7 @@ pub fn rows(devices: &[Device], picture: &[Sighting], identities: &Identities) -
             first_seen: d.first_seen,
             last_seen: d.last_seen,
             host: None,
+            chosen: d.details.kind,
             identity: identities.of(Some(d.id), None),
         });
     }

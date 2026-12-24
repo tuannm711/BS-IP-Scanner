@@ -8,7 +8,7 @@ use crate::theme::{self, pal, Kind as Look, Tone};
 use crate::{icons, trf};
 use bsip_core::device::Device;
 use bsip_core::findings::{Finding, Kind, Severity};
-use super::about::{found_text, kind_text};
+use super::about::found_text;
 use crate::model::Row;
 use bsip_core::identify::short_vendor;
 use bsip_core::oui;
@@ -53,7 +53,7 @@ pub fn describe(
                 true => trf!("Thiết bị lạ: {}", "New device: {}", ip),
                 false => trf!("Thiết bị lạ: {} tại {}", "New device: {} at {}", name, ip),
             };
-            let kind = row.filter(|r| r.identity.kind.is_some()).map(|r| kind_text(&r.identity));
+            let kind = row.filter(|r| r.kind().is_some()).map(Row::kind_text);
             let vendor = match row.and_then(|r| r.identity.vendor.as_ref()) {
                 Some(vendor) => Some(found_text(vendor)),
                 None => mac.and_then(oui::vendor).map(short_vendor),
