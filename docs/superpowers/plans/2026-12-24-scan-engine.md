@@ -25,6 +25,8 @@ All code below was built and tested as one prototype on this machine on 2026-12-
 
 Plans 2 to 4 are written one at a time, each when the one before it is done, because each depends on what that one shows.
 
+**Changed on 2026-12-24:** plan 2 became two plans, so there are five; the current table is in `2026-12-24-data.md`.
+
 ## Global Constraints
 
 - **No crate that compiles C or C++ code**; this machine cannot build it.
