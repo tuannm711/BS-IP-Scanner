@@ -1,0 +1,312 @@
+use bsip_core::device::{Details, State};
+use bsip_core::findings::Kind;
+use bsip_core::mac::Mac;
+use bsip_core::probe::{Names, PingReply};
+use bsip_core::scan::Host;
+use bsip_core::site::{Range, Site, Vlan};
+use bsip_core::store::{Status, Store, Summary};
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+
+/// A folder that is removed at the end of the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("bsip-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn open(&self) -> Store {
+        Store::open(&self.0.join("bs-ip-scanner.db")).unwrap()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ip(d: u8) -> Ipv4Addr {
+    Ipv4Addr::new(192, 168, 1, d)
+}
+fn mac(n: u8) -> Mac {
+    Mac([0, 0x1D, 0xAA, 0, 0, n])
+}
+fn host(d: u8, m: Option<u8>) -> Host {
+    let mac = m.map(mac);
+    let ping = Some(PingReply { rtt_ms: 2, ttl: 64 });
+    let names = Names::default();
+    Host { ip: ip(d), mac, arp: mac.is_some(), ping, tcp: None, open_ports: vec![], names }
+}
+fn new_site(store: &mut Store, name: &str) -> i64 {
+    store.save_site(&Site { name: name.into(), ..Site::default() }).unwrap()
+}
+fn scan(store: &mut Store, site: i64, hosts: &[Host], now: i64) -> Summary {
+    let id = store.begin_scan(site, &[ip(1), ip(2)], &[80, 443], now).unwrap();
+    store.save_hosts(id, hosts).unwrap();
+    store.finish_scan(id, Status::Complete, now + 10).unwrap()
+}
+fn kinds(store: &Store, site: i64) -> Vec<Kind> {
+    store.open_findings(site).unwrap().iter().map(|f| f.finding.kind).collect()
+}
+
+#[test]
+fn sites_keep_everything() {
+    let dir = Folder::new("sites");
+    let mut store = dir.open();
+    let range = |a: &str, b: &str| Range { include: a.into(), exclude: b.into() };
+    let mut site = Site {
+        id: 0,
+        name: "Văn phòng chính".into(),
+        notes: "Tầng 1".into(),
+        gateway_ip: Some(ip(1)),
+        gateway_mac: Some(mac(1)),
+        ranges: vec![range("192.168.1.0/24", ""), range("10.0.0.0/24", "10.0.0.9")],
+        vlans: vec![Vlan { number: 20, name: "Kho".into(), ..Vlan::default() }],
+    };
+    site.id = store.save_site(&site).unwrap();
+    assert_eq!(store.sites().unwrap(), [site.clone()]);
+
+    site.ranges.remove(0);
+    site.vlans.clear();
+    site.gateway_mac = None;
+    assert_eq!(store.save_site(&site).unwrap(), site.id);
+    drop(store);
+    assert_eq!(dir.open().sites().unwrap(), [site.clone()]);
+
+    let gone = Site { id: 99, ..site };
+    assert!(dir.open().save_site(&gone).is_err(), "a deleted site does not come back");
+}
+
+#[test]
+fn a_new_device_is_unknown_until_approved() {
+    let dir = Folder::new("approve");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    let first = scan(&mut store, site, &[host(5, Some(5)), host(6, Some(6))], 100);
+    assert_eq!(first, Summary { online: 2, new_devices: 2, new_findings: 2 });
+    let devices = store.devices(site).unwrap();
+    assert!(devices.iter().all(|d| d.state == State::Unknown));
+
+    let again = scan(&mut store, site, &[host(5, Some(5)), host(6, Some(6))], 200);
+    assert_eq!(again, Summary { online: 2, new_devices: 0, new_findings: 0 });
+    assert_eq!(kinds(&store, site).len(), 2, "still open, but not repeated");
+
+    store.set_state(&[devices[0].id, devices[1].id], State::Approved, 300).unwrap();
+    assert!(kinds(&store, site).is_empty());
+    let device = &store.devices(site).unwrap()[0];
+    assert_eq!((device.state, device.first_seen, device.last_seen), (State::Approved, 110, 210));
+}
+
+#[test]
+fn a_banned_device_is_reported_until_allowed() {
+    let dir = Folder::new("banned");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    scan(&mut store, site, &[host(5, Some(5))], 100);
+    let id = store.devices(site).unwrap()[0].id;
+    store.set_state(&[id], State::NotAllowed, 150).unwrap();
+    scan(&mut store, site, &[host(5, Some(5))], 200);
+    assert_eq!(kinds(&store, site), [Kind::NotAllowed]);
+
+    let open = store.open_findings(site).unwrap()[0].id;
+    store.handle_finding(open, "đã rút nguồn", 250).unwrap();
+    assert!(kinds(&store, site).is_empty());
+    scan(&mut store, site, &[host(5, Some(5))], 300);
+    assert_eq!(kinds(&store, site), [Kind::NotAllowed], "it is back, so it is reported again");
+    store.set_state(&[id], State::Approved, 350).unwrap();
+    assert!(kinds(&store, site).is_empty());
+}
+
+#[test]
+fn two_sites_with_the_same_addresses_never_mix() {
+    let dir = Folder::new("sites-apart");
+    let mut store = dir.open();
+    let (a, b) = (new_site(&mut store, "A"), new_site(&mut store, "B"));
+    scan(&mut store, a, &[host(5, Some(5))], 100);
+    let id = store.devices(a).unwrap()[0].id;
+    store.set_state(&[id], State::Approved, 150).unwrap();
+    let second = scan(&mut store, b, &[host(5, Some(5))], 200);
+    assert_eq!(second.new_devices, 1);
+    assert_eq!(store.devices(b).unwrap()[0].state, State::Unknown);
+    assert_eq!((kinds(&store, a).len(), kinds(&store, b).len()), (0, 1));
+
+    store.delete_site(b).unwrap();
+    assert!(store.devices(b).unwrap().is_empty() && store.scans(b).unwrap().is_empty());
+    assert_eq!(store.devices(a).unwrap().len(), 1);
+}
+
+#[test]
+fn a_mac_address_follows_the_device() {
+    let dir = Folder::new("moves");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    scan(&mut store, site, &[host(5, Some(5)), host(6, Some(6))], 100);
+    // Device 5 moves to the address of 6, which is off; both addresses of 5 answer.
+    let moved = scan(&mut store, site, &[host(5, Some(5)), host(6, Some(5))], 200);
+    assert_eq!(moved.new_devices, 0);
+    let devices = store.devices(site).unwrap();
+    assert_eq!(devices.iter().map(|d| d.ip).collect::<Vec<_>>(), [ip(5), ip(6)]);
+    assert_eq!(devices[0].last_seen, 210);
+    assert_eq!(devices[1].last_seen, 110);
+    assert!(kinds(&store, site).contains(&Kind::MacChanged));
+}
+
+#[test]
+fn without_a_mac_address_the_ip_decides() {
+    let dir = Folder::new("no-mac");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    scan(&mut store, site, &[host(5, None)], 100);
+    assert_eq!(scan(&mut store, site, &[host(5, None)], 200).new_devices, 0);
+    let id = store.devices(site).unwrap()[0].id;
+    store.save_details(id, &Details { name: "Máy in".into(), ..Details::default() }).unwrap();
+
+    // It shows its MAC address for the first time: still the same device.
+    assert_eq!(scan(&mut store, site, &[host(5, Some(5))], 300).new_devices, 0);
+    let devices = store.devices(site).unwrap();
+    assert_eq!((devices.len(), devices[0].mac), (1, Some(mac(5))));
+    assert_eq!(devices[0].name(), Some("Máy in"));
+}
+
+#[test]
+fn a_stranger_on_an_old_address_is_not_the_device_that_moved() {
+    let dir = Folder::new("old-ip");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    let mut moving = host(5, None);
+    moving.names.netbios_mac = Some(mac(5));
+    scan(&mut store, site, &[moving.clone()], 100);
+    moving.ip = ip(9);
+    let result = scan(&mut store, site, &[host(5, None), moving], 200);
+    assert_eq!(result.new_devices, 1);
+    let macs: Vec<_> = store.devices(site).unwrap().iter().map(|d| (d.ip, d.mac)).collect();
+    assert_eq!(macs, [(ip(5), None), (ip(9), Some(mac(5)))]);
+}
+
+#[test]
+fn a_scan_never_changes_what_the_user_typed() {
+    let dir = Folder::new("typed");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    let mut named = host(5, Some(5));
+    named.names.netbios = Some("PC-01".into());
+    scan(&mut store, site, &[named], 100);
+    let details = Details {
+        name: "Máy kế toán".into(),
+        owner: "Phòng kế toán".into(),
+        location: "Tầng 2".into(),
+        notes: "=1+1".into(),
+        allowed_vlans: vec![1, 30],
+        fixed_ip: Some(ip(5)),
+    };
+    let id = store.devices(site).unwrap()[0].id;
+    store.save_details(id, &details).unwrap();
+    scan(&mut store, site, &[host(5, Some(5))], 200);
+    let device = store.devices(site).unwrap().remove(0);
+    assert_eq!(device.details, details);
+    assert_eq!(device.network_name.as_deref(), Some("PC-01"), "a silent scan keeps the name");
+
+    scan(&mut store, site, &[host(5, Some(8))], 300);
+    assert!(kinds(&store, site).contains(&Kind::FixedIpTaken));
+}
+
+#[test]
+fn scans_keep_everything() {
+    let dir = Folder::new("scans");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    let mut full = host(5, Some(5));
+    full.open_ports = vec![80, 443];
+    full.names = Names {
+        dns: Some("a.lan".into()),
+        netbios: Some("A".into()),
+        mdns: Some("a".into()),
+        netbios_mac: Some(mac(6)),
+    };
+    let bare = Host { ping: None, tcp: Some(445), ..host(6, None) };
+    let id = store.begin_scan(site, &[ip(5), ip(6), ip(9)], &[80, 443], 100).unwrap();
+    store.save_hosts(id, &[host(5, Some(5))]).unwrap();
+    store.save_hosts(id, &[full.clone(), bare.clone()]).unwrap();
+    assert_eq!(store.scans(site).unwrap()[0].status, Status::Running);
+    store.finish_scan(id, Status::Stopped, 130).unwrap();
+
+    let hosts = store.scan_hosts(id).unwrap();
+    assert!(hosts.iter().all(|(_, device)| device.is_some()));
+    assert_eq!(hosts.into_iter().map(|(h, _)| h).collect::<Vec<_>>(), [full, bare]);
+    let saved = store.scans(site).unwrap().remove(0);
+    assert_eq!((saved.status, saved.started, saved.ended), (Status::Stopped, 100, Some(130)));
+    assert_eq!((saved.targets, saved.ports), (vec![ip(5), ip(6), ip(9)], vec![80, 443]));
+
+    assert_eq!(store.delete_scans_before(101).unwrap(), 1);
+    assert!(store.scan_hosts(id).unwrap().is_empty());
+    assert_eq!(store.devices(site).unwrap().len(), 2, "devices stay");
+}
+
+#[test]
+fn an_interrupted_scan_is_closed_at_the_next_start() {
+    let dir = Folder::new("interrupted");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    let id = store.begin_scan(site, &[ip(5)], &[], 100).unwrap();
+    store.save_hosts(id, &[host(5, Some(5))]).unwrap();
+    drop(store);
+    let store = dir.open();
+    assert_eq!(store.scans(site).unwrap()[0].status, Status::Interrupted);
+    assert_eq!(store.devices(site).unwrap().len(), 1, "what was found is kept");
+}
+
+#[test]
+fn settings() {
+    let dir = Folder::new("settings");
+    let store = dir.open();
+    assert_eq!(store.setting("theme").unwrap(), None);
+    store.set_setting("theme", "dark").unwrap();
+    store.set_setting("theme", "light").unwrap();
+    assert_eq!(store.setting("theme").unwrap().as_deref(), Some("light"));
+}
+
+#[test]
+fn a_large_network_is_saved_quickly() {
+    let dir = Folder::new("large");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    let hosts: Vec<Host> = (0..5000u32)
+        .map(|n| {
+            let mut h = host(0, None);
+            let [_, _, b, c] = n.to_be_bytes();
+            h.ip = (u32::from(Ipv4Addr::new(10, 0, 0, 1)) + n).into();
+            h.mac = Some(Mac([0, 0x1D, 0xAA, 0, b, c]));
+            h.open_ports = vec![22, 80, 443];
+            h
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    for round in 0..2 {
+        let summary = scan(&mut store, site, &hosts, 100 * (round + 1));
+        assert_eq!(summary.new_devices, if round == 0 { 5000 } else { 0 });
+    }
+    println!("two scans of 5000 devices: {:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn an_address_is_compared_with_its_last_user() {
+    let dir = Folder::new("last-user");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    scan(&mut store, site, &[host(5, Some(5))], 100);
+    scan(&mut store, site, &[host(5, Some(6))], 200);
+    let changed = |store: &Store| {
+        let open = store.open_findings(site).unwrap();
+        open.into_iter().find(|f| f.finding.kind == Kind::MacChanged)
+    };
+    let first = changed(&store).unwrap();
+    assert_eq!(first.finding.detail, mac(5).to_string());
+    store.handle_finding(first.id, "", 250).unwrap();
+    scan(&mut store, site, &[host(5, Some(6))], 300);
+    assert_eq!(changed(&store), None, "nothing changed since the last scan");
+}

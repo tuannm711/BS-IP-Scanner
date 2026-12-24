@@ -11,6 +11,7 @@ pub mod oui;
 pub mod probe;
 pub mod scan;
 pub mod site;
+pub mod store;
 pub mod target;
 pub mod text;
 #[cfg(windows)]
