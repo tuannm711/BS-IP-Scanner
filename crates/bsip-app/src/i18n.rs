@@ -3,13 +3,24 @@
 use chrono::{DateTime, Local, TimeZone};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(test))]
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
+// Tests run side by side in one program, and each has its own language.
+#[cfg(test)]
+thread_local!(static ENGLISH: AtomicBool = const { AtomicBool::new(false) });
+
 pub fn set_english(on: bool) {
+    #[cfg(test)]
+    ENGLISH.with(|e| e.store(on, Ordering::Relaxed));
+    #[cfg(not(test))]
     ENGLISH.store(on, Ordering::Relaxed);
 }
 
 pub fn is_english() -> bool {
+    #[cfg(test)]
+    return ENGLISH.with(|e| e.load(Ordering::Relaxed));
+    #[cfg(not(test))]
     ENGLISH.load(Ordering::Relaxed)
 }
 

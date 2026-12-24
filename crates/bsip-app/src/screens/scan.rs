@@ -705,7 +705,7 @@ impl App {
         theme::at(ui, buttons, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let web = open::web_port(row.ports());
-            let button = theme::button(Kind::Soft, tr("Mở trang web", "Open web page"));
+            let button = theme::button(Kind::Soft, tr("Mở trang web", "Web page"));
             let button = button.icon(icons::OPEN).width(half);
             ui.horizontal(|ui| {
                 let ping = theme::button(Kind::Soft, "Ping").icon(icons::PULSE).width(half);
@@ -733,7 +733,10 @@ impl App {
                         State::NotAllowed => Kind::Secondary,
                         _ => Kind::Danger,
                     };
-                    let button = theme::button(kind, refuse).icon(icons::BLOCK).width(half);
+                    let mut button = theme::button(kind, refuse).width(half);
+                    if half > 140.0 {
+                        button = button.icon(icons::BLOCK);
+                    }
                     if ui.add(button).clicked() {
                         target = Some(match row.state {
                             State::NotAllowed => State::Unknown,
@@ -790,10 +793,17 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     ui.add_space(4.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     let words = kind.map_or("", |k| confidence_name(k.confidence));
-    let room = if kind.is_some() { theme::sureness_width(ui, words) + 12.0 } else { 0.0 };
+    // In a small window the type needs the whole line, and how sure it is stands below it.
+    let is_narrow = width < 280.0;
+    let beside = kind.is_some() && !is_narrow;
+    let room = if beside { theme::sureness_width(ui, words) + 12.0 } else { 0.0 };
     let text = kind_text(&row.identity);
-    let at = theme::fact_with(ui, tr("Loại", "Type"), &text, false, room);
+    let mut at = theme::fact_with(ui, tr("Loại", "Type"), &text, false, room);
     if let Some(kind) = kind {
+        if is_narrow {
+            at = theme::fact_with(ui, tr("Độ chắc chắn", "Certainty"), "", false, 0.0);
+            at.x -= 12.0;
+        }
         theme::sureness(ui, at, kind.confidence, words);
     }
     theme::fact(ui, tr("Hãng", "Maker"), &vendor_text(row, site), false);

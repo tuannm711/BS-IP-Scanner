@@ -1106,6 +1106,91 @@ mod tests {
         assert!(has(&mut t, "The chosen devices are offline."));
     }
 
+    /// The made-up office with its three scans.
+    fn office(name: &str) -> Test {
+        let mut t = Test::new(name, false);
+        t.app = None;
+        std::fs::remove_dir_all(&t.folder).unwrap();
+        std::fs::create_dir_all(&t.folder).unwrap();
+        crate::demo::fill(&t.folder.join(DATA_FILE)).unwrap();
+        let network = Arc::new(Demo { elsewhere: false, quick: true });
+        let mut app = App::open(&t.ctx, t.folder.clone(), network).unwrap();
+        app.settings.english = true;
+        t.app = Some(app);
+        t.wait(|a| a.connections.is_some() && a.data.scans.len() == 3 && !a.rows.is_empty());
+        t
+    }
+
+    #[test]
+    fn two_scans_are_compared_on_the_screen() {
+        let mut t = office("compare");
+        t.app().go(Screen::Changes);
+        t.app().compare_ui.on = true;
+        t.wait(|a| a.compare_ui.done.is_some());
+        t.frame();
+        let texts = t.frame();
+        let count = |text: &str| texts.iter().filter(|x| *x == text).count();
+        assert_eq!((count("New device"), count("Not seen"), count("New IP")), (3, 4, 1));
+        for text in ["Access point, TP-Link", "3389, Remote Desktop", "192.168.1.47"] {
+            assert_eq!(count(text), 1, "{text} in {texts:?}");
+        }
+        // A site without scans has nothing to compare.
+        let empty = t.app().sites.iter().find(|s| s.name.contains("Kho")).unwrap().id;
+        t.app().open_site(empty);
+        t.wait(|a| a.data.site == empty);
+        assert!(t.frame().iter().any(|x| x == "Two scans are needed"));
+    }
+
+    #[test]
+    fn tables_hold_what_the_lists_show() {
+        let mut t = office("tables");
+        let app = t.app();
+        let rows: Vec<&Row> = app.rows.iter().filter(|r| r.online).collect();
+        i18n::set_english(true);
+        let table = app.device_table("Scan", &rows);
+        assert_eq!(table.rows.len(), 93);
+        assert!(table.rows.iter().all(|r| r.len() == table.head.len()));
+        let camera = table.rows.iter().find(|r| r[0] == "192.168.1.34").unwrap();
+        for text in ["CAM-CONG", "Camera", "DS-2CD2143G2-I", "44:19:B6:0A:7C:31", "Tổ bảo vệ"] {
+            assert!(camera.iter().any(|cell| cell == text), "{text} in {camera:?}");
+        }
+    }
+
+    #[test]
+    fn connections_are_measured() {
+        let mut t = office("tools");
+        t.app().attempt(Then::Ping([192, 168, 1, 1].into()));
+        assert_eq!(t.app().screen, Screen::Tools);
+        for text in ["8.8.8.8", " 8.8.8.8 ", "", "192.168.1.24"] {
+            t.app().add_ping(text);
+        }
+        assert_eq!(t.app().tools_ui.targets.len(), 3, "nothing twice");
+        t.app().start_trace("8.8.8.8");
+        t.wait(|a| a.tools_ui.targets.iter().all(|p| !p.samples.is_empty()));
+        t.wait(|a| a.tools_ui.is_traced());
+        t.frame();
+        let texts = t.frame();
+        let texts_are = [
+            "GW-VIGOR", "dns.google", "100.64.0.1", "This hop does not answer ICMP",
+            "Reached after 6 hops.", "100%", "LAPTOP-GIAMDOC does not answer ping.",
+        ];
+        for text in texts_are {
+            assert!(texts.iter().any(|x| x == text), "{text} in {texts:?}");
+        }
+        assert!(t.app().toast.is_none(), "a trace to the same address is no second ping");
+        // An address of many devices is refused and leaves the list.
+        t.app().add_ping("224.0.0.1");
+        t.wait(|a| a.toast.is_some());
+        assert_eq!(t.app().tools_ui.targets.len(), 3);
+        for n in 1..9 {
+            t.app().add_ping(&format!("10.9.9.{n}"));
+        }
+        assert_eq!(t.app().tools_ui.targets.len(), 6, "as many as there are colours");
+        let site = t.app().sites[0].id;
+        t.app().open_site(site);
+        assert!(t.app().tools_ui.targets.is_empty(), "sites stay apart");
+    }
+
     #[test]
     fn after_the_last_site_is_deleted_a_new_one_can_be_made() {
         let mut t = Test::new("last", false);

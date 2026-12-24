@@ -70,6 +70,11 @@ pub struct ToolsUi {
 }
 
 impl ToolsUi {
+    #[cfg(test)]
+    pub fn is_traced(&self) -> bool {
+        self.trace.as_ref().is_some_and(|t| t.end.is_some())
+    }
+
     fn next_id(&mut self) -> u64 {
         self.last_id += 1;
         self.last_id
@@ -96,9 +101,10 @@ fn right_text(ui: &Ui, right: Pos2, text: &str, font: egui::FontId, color: Color
 }
 
 impl App {
-    /// The name of a device of the open site.
+    /// The name of the device at this address of the open site, or of the one that had it last.
     fn name_at(&self, ip: Ipv4Addr) -> Option<String> {
-        self.rows.iter().find(|r| r.ip == ip && r.online).and_then(|r| r.name.clone())
+        let here = self.rows.iter().filter(|r| r.ip == ip);
+        here.max_by_key(|r| (r.online, r.last_seen)).and_then(|r| r.name.clone())
     }
 
     /// Pings one more target, and the others too when they stand still.
@@ -558,6 +564,8 @@ fn hop_table(ui: &mut Ui, rect: Rect, hops: &[Hop], runs: bool) {
                 let number = hop.number.to_string();
                 theme::text(ui.painter(), at, left, &number, theme::regular(13.0), p.text2);
                 let end = rect.right_center() - vec2(17.0, 0.0);
+                let silent = hop.times.iter().all(Option::is_none);
+                let step = if silent { 22.0 } else { step };
                 for (i, time) in hop.times.iter().rev().enumerate() {
                     let text = time.map_or("*".into(), decimal);
                     let color = if time.is_some() { p.text } else { p.text2 };
@@ -565,8 +573,7 @@ fn hop_table(ui: &mut Ui, rect: Rect, hops: &[Hop], runs: bool) {
                     right_text(ui, at, &text, theme::mono(12.5), color);
                 }
                 let at = at + vec2(left, 0.0);
-                let silent = hop.times.iter().all(Option::is_none);
-                let room = end.x - at.x - if silent { 60.0 } else { 2.0 * step + 40.0 };
+                let room = end.x - at.x - 2.0 * step - if silent { 14.0 } else { 40.0 };
                 let no_name = tr("Không có tên", "No name");
                 let (first, second) = match hop.ip {
                     Some(ip) => (ip.to_string(), hop.name.as_deref().unwrap_or(no_name)),

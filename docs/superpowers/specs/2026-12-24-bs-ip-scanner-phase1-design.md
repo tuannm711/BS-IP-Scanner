@@ -40,7 +40,8 @@ The stack follows Smart Rename Studio, so its lessons and build setup carry over
 | Threads and channels, no async runtime | Same model as the existing app; enough for the limits in 5.3 |
 | WinHTTP (part of Windows) | HTTP and HTTPS to device web pages; Rust TLS libraries would need a C compiler |
 | `quick-xml` | UPnP and WS-Discovery replies, pure Rust |
-| `rust_xlsxwriter`, `csv` | Export in pure Rust |
+| `rust_xlsxwriter` | Excel export in pure Rust; the app writes CSV itself |
+| `rfd` | The save dialog of Windows |
 
 **Rule for dependencies:** no crate that compiles C or C++ code, because this machine cannot build it.
 

@@ -98,6 +98,28 @@
 - **Fix:** the rest is sent when the scan ends.
 - **Lesson:** whoever collects before sending must also send at the end.
 
+## L-15: one check for two different things
+
+- **Problem:** a traceroute to an address that was already pinged said "already measured". Both used the
+  same check for duplicates.
+- **Fix:** only pings are compared with pings.
+- **Lesson:** when a second function joins an existing one, look at every shortcut they share.
+
+## L-16: making room by hiding a meaning
+
+- **Problem:** in small windows the type of a device was cut, so the word for how sure it is was taken
+  away and only the bars stayed. A test that looks for the word failed; it looked like a chance failure,
+  because other programs ran at the same time.
+- **Fix:** the word has its own line in small windows.
+- **Lesson:** move things that do not fit, never drop them. Read a failing test before running it again.
+
+## L-17: the exe named the user who built it
+
+- **Problem:** error messages in a release exe hold the paths of source files, with the name of the
+  Windows user in them, 293 times.
+- **Fix:** `scripts/release.ps1` replaces these paths and stops when the name is still in the exe.
+- **Lesson:** search the finished file for private data, not only the source. Give out only the exe in `dist`.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

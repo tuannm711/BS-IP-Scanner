@@ -236,7 +236,7 @@ pub fn from_env(folder: &Path) -> Option<Demo> {
     Some(Demo { elsewhere: kind == "elsewhere", quick: false })
 }
 
-fn fill(path: &Path) -> bsip_core::store::Result<()> {
+pub fn fill(path: &Path) -> bsip_core::store::Result<()> {
     let mut store = Store::open(path)?;
     let range = |include: &str, exclude: &str| Range {
         include: include.into(),

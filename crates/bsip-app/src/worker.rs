@@ -14,7 +14,8 @@ use bsip_core::mac::Mac;
 use bsip_core::scan::{self, Clues, Host, Phase, ScanEvent, ScanOptions, StopFlag};
 use bsip_core::site::Site;
 use bsip_core::store::{
-    HandledFinding, Hosts, OpenFinding, ScanLine, Sighting, SiteNumbers, Status, Store, StoreError, Summary,
+    HandledFinding, Hosts, OpenFinding, ScanLine, Sighting, SiteNumbers, Status, Store, StoreError,
+    Summary,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
