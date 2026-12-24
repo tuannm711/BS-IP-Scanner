@@ -320,3 +320,57 @@ fn the_folder_may_have_a_vietnamese_name() {
     assert!(dir.0.join("bs-ip-scanner.db").exists());
     assert_eq!(dir.open().sites().unwrap().len(), 1);
 }
+
+fn stopped_scan(store: &mut Store, site: i64, hosts: &[Host], now: i64) {
+    let id = store.begin_scan(site, &[ip(1), ip(2)], &[80], now).unwrap();
+    store.save_hosts(id, hosts).unwrap();
+    store.finish_scan(id, Status::Stopped, now + 10).unwrap();
+}
+
+#[test]
+fn a_stopped_scan_only_updates_the_picture() {
+    let dir = Folder::new("picture");
+    let mut store = dir.open();
+    let site = new_site(&mut store, "A");
+    assert!(store.picture(site).unwrap().is_empty());
+    scan(&mut store, site, &[host(9, Some(9))], 100);
+    scan(&mut store, site, &[host(1, Some(1)), host(2, Some(2)), host(3, None)], 1000);
+    // The device of .2 moved to .5, and .3 was not reached before the scan was stopped.
+    stopped_scan(&mut store, site, &[host(5, Some(2)), host(7, Some(7))], 2000);
+    let picture = store.picture(site).unwrap();
+    let seen: Vec<_> = picture.iter().map(|s| (s.host.ip, s.time)).collect();
+    assert_eq!(seen, [(ip(1), 1010), (ip(3), 1010), (ip(5), 2010), (ip(7), 2010)]);
+    assert!(picture.iter().all(|s| s.device.is_some()));
+    // A complete scan is the whole truth again.
+    scan(&mut store, site, &[host(1, Some(1))], 3000);
+    assert_eq!(store.picture(site).unwrap().len(), 1);
+}
+
+#[test]
+fn handled_findings_keep_their_note() {
+    let dir = Folder::new("handled");
+    let mut store = dir.open();
+    let (a, b) = (new_site(&mut store, "A"), new_site(&mut store, "B"));
+    scan(&mut store, a, &[host(1, Some(1)), host(2, Some(2)), host(3, Some(3))], 100);
+    scan(&mut store, b, &[host(1, Some(1))], 100);
+    let open = store.open_findings(a).unwrap();
+    store.handle_finding(open[0].id, "friend", 500).unwrap();
+    store.handle_finding(open[1].id, "", 600).unwrap();
+    let done = store.handled_findings(a, 10).unwrap();
+    let short: Vec<_> = done.iter().map(|f| (f.finding.ip, f.handled, f.note.as_str())).collect();
+    assert_eq!(short, [(open[1].finding.ip, 600, ""), (open[0].finding.ip, 500, "friend")]);
+    assert_eq!(store.handled_findings(a, 1).unwrap().len(), 1);
+    assert!(store.handled_findings(b, 10).unwrap().is_empty());
+}
+
+#[test]
+fn numbers_of_every_site() {
+    let dir = Folder::new("numbers");
+    let mut store = dir.open();
+    let (a, b) = (new_site(&mut store, "A"), new_site(&mut store, "B"));
+    scan(&mut store, a, &[host(1, Some(1)), host(2, Some(2))], 100);
+    scan(&mut store, a, &[host(1, Some(1))], 700);
+    let numbers = store.site_numbers().unwrap();
+    assert_eq!((numbers[&a].devices, numbers[&a].scans, numbers[&a].last_scan), (2, 2, Some(700)));
+    assert_eq!((numbers[&b].devices, numbers[&b].scans, numbers[&b].last_scan), (0, 0, None));
+}

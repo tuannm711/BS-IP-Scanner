@@ -44,3 +44,11 @@ fn knows_its_own_mac_address() {
         assert_eq!(prober.arp(adapter.ip), adapter.mac);
     }
 }
+
+#[test]
+fn this_computer_knows_its_own_name() {
+    let prober = WindowsProber::new().unwrap();
+    let Some(own) = prober.adapters().first().map(|a| a.ip) else { return };
+    let names = prober.names(own, Duration::from_millis(50));
+    assert_eq!(names.netbios, std::env::var("COMPUTERNAME").ok());
+}
