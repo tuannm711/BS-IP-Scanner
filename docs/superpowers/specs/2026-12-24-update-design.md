@@ -17,7 +17,9 @@ the SHA-256 of the exe, one per line. The signature is ECDSA P-256 over this tex
 makes all three.
 
 The private key is made by the owner with `scripts/new-update-key.ps1`, stays on their computer, encrypted by
-Windows, and is never in the repository. The public key is part of the app. A build without a public key
+Windows, and is never in the repository. The script also writes a copy with a password for a safe place: without
+the key no installed app accepts an update any more. The public key is part of the app
+(`crates/bsip-app/update-key.txt`). A build without a public key
 tells about new versions but only opens the page.
 
 Because the signature covers the version, an old signed exe cannot be passed off as a new one.
@@ -34,15 +36,22 @@ Because the signature covers the version, an old signed exe cannot be passed off
 6. The new one deletes `.old`, says "updated", and, when the service is older, updates it. Windows asks for
    administrator rights then; a "no" leaves the red banner that already exists.
 
-A folder that cannot be written is found before the download. Closing asks about unsaved changes and a
-running scan as always.
+A folder that cannot be written is found before the download. "Cập nhật ngay" asks about unsaved changes, and
+waits until no scan runs. The window cannot be closed during steps 3 to 5. "Để lần mở sau" does steps 3 to 5 at the
+next start; the files are checked again then.
+
+A window that the icon in the corner has opened runs from `Program Files`, which it cannot write. It says that
+the own exe of the user has to be opened instead.
+
+With an own data folder (`BSIP_DATA_DIR`) the app never asks by itself. In a small window the card of the sidebar is
+only a button. A repository without a release answers 404, which counts as "nothing newer".
 
 Difference to frame 101: because of step 4 a version that does not start is found *before* anything is
 replaced. The text says "vẫn đang dùng" instead of "đã tự quay về".
 
 ## 4. Errors
 
-No answer: one quiet line in the settings. Wrong signature, size or hash: the file is deleted and
+No answer to the daily question: one quiet box in the settings. Wrong signature, size or hash: the file is deleted and
 the user told. Limits: 256 KB for texts, 200 MB for the exe, only HTTPS, certificates checked.
 
 ## 5. Tests

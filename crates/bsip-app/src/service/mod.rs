@@ -25,6 +25,8 @@ pub enum Start {
     Remove,
     /// A button of a notice was clicked.
     Link(String),
+    /// Can this version read this copy of the data? Asked by the one before it.
+    Check(String),
 }
 
 impl Start {
@@ -36,6 +38,7 @@ impl Start {
             "--tray" => Self::Tray,
             "--install" => Self::Install(second),
             "--remove" => Self::Remove,
+            "--check" => Self::Check(second),
             "--link" => Self::Link(second),
             _ => Self::Window,
         }

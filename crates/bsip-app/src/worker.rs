@@ -14,6 +14,7 @@ use crate::service::watch::{Post, SendError};
 use crate::service::secret::{self, Purpose};
 use crate::service::{switch, tray::GO};
 use crate::settings::Settings;
+use crate::update::{self, Shop, Version};
 use crate::watching::{History, ServiceNow, Setup, Watching};
 use bsip_core::identify::Identity;
 use bsip_core::diff::{compare, Change};
@@ -179,6 +180,8 @@ pub enum Msg {
     Tested(Result<(), SendError>),
     /// The icon in the corner or a notice wants this screen.
     Go(String),
+    /// About a newer version of the app.
+    Update(update::News),
     /// Something could not be read or saved.
     Failed(String),
 }
@@ -189,6 +192,7 @@ pub struct Outside {
     pub network: Arc<dyn Network>,
     pub control: Arc<dyn Control>,
     pub post: Arc<dyn Post>,
+    pub shop: Arc<dyn Shop>,
     /// The folder of this user, where the data is without monitoring.
     pub own: PathBuf,
 }
@@ -353,6 +357,52 @@ impl Worker {
             let _ = tx.send(Cmd::LookAgain);
             out.send(Msg::Asked(what, result));
         });
+    }
+
+    /// Asks for the newest version of the app; [`Msg::Update`] brings this and the next answers.
+    pub fn check_update(&self) {
+        self.beside(|shop, out| {
+            out.send(Msg::Update(update::News::Checked(update::ask(shop))));
+        });
+    }
+
+    pub fn fetch_update(&self, folder: PathBuf, version: Version) -> StopFlag {
+        let stop = StopFlag::default();
+        let stopped = stop.clone();
+        self.beside(move |shop, out| {
+            let shown = std::cell::Cell::new(Instant::now());
+            let tell = |have| {
+                if shown.get().elapsed() > Duration::from_millis(100) {
+                    shown.set(Instant::now());
+                    out.send(Msg::Update(update::News::Loaded(have)));
+                }
+            };
+            let done = update::fetch(shop, &folder, version, &stopped, tell);
+            out.send(Msg::Update(update::News::Fetched(done)));
+        });
+        stop
+    }
+
+    pub fn install_update(&self, folder: PathBuf) {
+        self.beside(move |shop, out| {
+            let done = update::install(shop, &folder);
+            out.send(Msg::Update(update::News::Installed(done)));
+        });
+    }
+
+    /// Deletes what earlier versions have left.
+    pub fn clean_up(&self, folder: PathBuf) {
+        let own = self.outside.own.clone();
+        self.beside(move |shop, _| update::clean_up(shop.exe(), &[folder, own]));
+    }
+
+    pub fn shop(&self) -> &dyn Shop {
+        self.outside.shop.as_ref()
+    }
+
+    fn beside(&self, work: impl FnOnce(&dyn Shop, &Out) + Send + 'static) {
+        let (shop, out) = (self.outside.shop.clone(), self.out.clone());
+        std::thread::spawn(move || work(shop.as_ref(), &out));
     }
 
     /// Sends one message with the bot; [`Msg::Tested`] tells whether it arrived. Without a new
@@ -1076,7 +1126,8 @@ mod tests {
 
     fn outside(folder: &Path, network: Arc<Fake>) -> Outside {
         let control = Arc::new(switch::tests::Fake::new(folder.join("shared")));
-        Outside { network, control, post: Arc::new(NoPost), own: folder.into() }
+        let shop = Arc::new(update::made_up::Shelf::empty());
+        Outside { network, control, post: Arc::new(NoPost), shop, own: folder.into() }
     }
 
     struct NoPost;

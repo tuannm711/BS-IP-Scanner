@@ -92,6 +92,34 @@ impl App {
                     Err(_) => infra::Shade::Speed,
                 };
             }
+            "update" => self.check_update(true),
+            "stage" => {
+                use crate::screens::update::Stage;
+                use crate::update::Fault;
+                self.update.stage = match value {
+                    "loading" => Stage::Loading { have: 7_400_000, stop: Default::default() },
+                    "ready" => Stage::Ready,
+                    "installing" => Stage::Installing,
+                    "untrusted" => Stage::Failed(Fault::Untrusted),
+                    "readonly" => Stage::Failed(Fault::ReadOnly),
+                    "broken" => {
+                        let fault = Fault::DoesNotStart("reason.txt".into());
+                        self.update_news(crate::update::News::Installed(Err(fault.clone())));
+                        Stage::Failed(fault)
+                    }
+                    _ => Stage::Idle,
+                };
+                self.dialog = Some(Dialog::Update);
+            }
+            "offline" => {
+                let answer = Err(crate::update::Fault::NoAnswer);
+                self.update_news(crate::update::News::Checked(answer));
+            }
+            "updated" => {
+                self.settings.update_notes = "Xem switch, cổng và VLAN qua SNMP\nSơ đồ mạng".into();
+                self.dialog = Some(Dialog::Updated);
+            }
+            "none" => self.dialog = None,
             "accesses" => self.dialog = Some(Dialog::Accesses),
             "access" => {
                 let mut form = infra::asks::Form::new(self);

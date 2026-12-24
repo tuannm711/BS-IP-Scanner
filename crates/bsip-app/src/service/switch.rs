@@ -112,6 +112,7 @@ pub fn turn_off(control: &dyn Control, store: Store, (path, own): (&Path, &Path)
         for file in [super::log::FILE, "service.old.log"] {
             let _ = std::fs::remove_file(home.join(file));
         }
+        crate::update::move_backups(&home, own);
         // Only when nothing else is in it.
         let _ = std::fs::remove_dir(home);
     }

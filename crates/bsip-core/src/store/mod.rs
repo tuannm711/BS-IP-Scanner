@@ -130,6 +130,15 @@ impl Store {
     }
 }
 
+/// Writes everything that is in this file into a new one, while others may use it.
+pub fn copy(from: &Path, to: &Path) -> Result<()> {
+    use rusqlite::OpenFlags;
+    let db = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    Ok(())
+}
+
 fn open_with(path: &Path, migrations: &[&str]) -> Result<Connection> {
     if rusqlite::version_number() < OLDEST_SQLITE {
         return Err(StoreError::OldSqlite(rusqlite::version()));

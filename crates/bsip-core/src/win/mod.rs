@@ -5,7 +5,7 @@ pub mod crypt;
 mod http;
 mod letters;
 
-pub use http::post_form;
+pub use http::{download, post_form, WebError};
 pub use letters::composed;
 
 use crate::identify::{Clue, Question, Told};

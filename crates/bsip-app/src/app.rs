@@ -6,6 +6,7 @@ use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection};
 use crate::screens::{
     compare, devices, dialogs, infra, monitor, profiles, scan, sites, start, tools,
+    update,
 };
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
@@ -96,6 +97,10 @@ pub enum Dialog {
     Answers,
     Record(infra::asks::Joint),
     ExportInfra(infra::export::Parts),
+    /// A newer version of the app, however far it is.
+    Update,
+    /// This is the first start of a new version.
+    Updated,
     Unsaved { then: Then },
     Closing { stopping: bool },
 }
@@ -125,6 +130,8 @@ pub enum Then {
     Profile(profiles::Goal),
     /// Go to the tools and measure the way to this address.
     Ping(Ipv4Addr),
+    /// Put the new version in place and start again.
+    Update,
     Close,
 }
 
@@ -149,6 +156,7 @@ pub struct App {
     pub monitor_ui: monitor::MonitorUi,
     /// Windows is being asked to put the service in or to take it out.
     pub switching: bool,
+    pub update: update::Update,
     /// None while the networks are being read.
     pub connections: Option<Vec<Connection>>,
     pub screen: Screen,
@@ -236,6 +244,7 @@ impl App {
             watching: Watching::default(),
             monitor_ui: Default::default(),
             switching: false,
+            update: Default::default(),
             connections: None,
             screen: Screen::Scan,
             running: None,
@@ -269,6 +278,7 @@ impl App {
             Some(id) => app.open_site(id),
             None => app.screen = Screen::Start,
         }
+        app.begin_updates();
         Ok(app)
     }
 
@@ -434,7 +444,8 @@ impl App {
                     self.rows_old = true;
                 }
                 Msg::Reading(site, news) => self.reading_news(site, news),
-                Msg::Service(service) => self.service = *service,
+                Msg::Service(service) => self.got_service(*service),
+                Msg::Update(news) => self.update_news(news),
                 Msg::Watching(w) if w.site == self.settings.site => {
                     self.watching = *w;
                     self.monitor_ui.came();
@@ -477,6 +488,18 @@ impl App {
                     self.toast(text, Tone::Bad);
                 }
             }
+        }
+    }
+
+    fn got_service(&mut self, service: ServiceNow) {
+        self.service = service;
+        let service = &self.service.service;
+        let is_old = !service.version.is_empty() && service.version != env!("CARGO_PKG_VERSION");
+        // The user has been told that Windows asks this after an update.
+        if self.update.renew && !self.switching && !self.service.on.is_empty() && is_old {
+            self.update.renew = false;
+            self.switching = true;
+            self.worker.ask_windows(Asked::Update);
         }
     }
 
@@ -690,6 +713,7 @@ impl App {
                 self.go(Screen::Tools);
                 self.add_ping(&ip.to_string());
             }
+            Then::Update => self.install_update(),
             Then::Close if self.running.is_some() => {
                 self.dialog = Some(Dialog::Closing { stopping: false });
             }
@@ -753,14 +777,17 @@ impl App {
         self.poll();
         let had_dialog = self.dialog.is_some();
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_now {
-            // Not again while it already waits for the scan to stop.
-            if !matches!(self.dialog, Some(Dialog::Closing { stopping: true })) {
+            // Not again while it already waits for the scan to stop, and never between the two
+            // files of an update.
+            let waits = matches!(self.dialog, Some(Dialog::Closing { stopping: true }));
+            if !waits && !self.update.is_installing() {
                 self.attempt(Then::Close);
             }
             if !self.close_now {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
+        self.keep_updated();
         self.sync_settings(ctx);
         self.refresh_rows();
         let had_question = self.keep_book(ctx);
@@ -871,7 +898,22 @@ impl App {
                 });
             }
 
-            let bottom = ui.max_rect().with_min_y(edge.bottom() - 124.0).with_max_y(edge.bottom());
+            let mut bottom =
+                ui.max_rect().with_min_y(edge.bottom() - 124.0).with_max_y(edge.bottom());
+            if let Some(texts) = self.update_card() {
+                // In a small window there is room for one of the two cards.
+                let is_roomy = bottom.top() - ui.cursor().top() > 140.0;
+                let height = if is_roomy { 136.0 } else { -50.0 };
+                let card = bottom.with_min_y(bottom.top() - height);
+                if theme::at(ui, card, |ui| update::card(ui, &texts, is_roomy)) {
+                    self.dialog = Some(Dialog::Update);
+                }
+                if !is_roomy {
+                    bottom.min.y = edge.bottom() - 30.0;
+                    theme::at(ui, bottom, version_line);
+                    return;
+                }
+            }
             theme::at(ui, bottom, |ui| {
                 let card = Frame::new().fill(p.nav_card).corner_radius(CornerRadius::same(10));
                 card.inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
@@ -891,12 +933,7 @@ impl App {
                     theme::label(ui, text, theme::regular(12.0), p.text2);
                 });
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    let version = env!("CARGO_PKG_VERSION");
-                    let text = trf!("Phiên bản {}", "Version {}", version);
-                    theme::label(ui, &text, theme::regular(12.0), p.text3);
-                });
+                version_line(ui);
             });
         });
     }
@@ -1011,6 +1048,14 @@ impl App {
     }
 }
 
+fn version_line(ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let text = trf!("Phiên bản {}", "Version {}", env!("CARGO_PKG_VERSION"));
+        theme::label(ui, &text, theme::regular(12.0), pal().text3);
+    });
+}
+
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         pal().canvas.to_normalized_gamma_f32()
@@ -1065,6 +1110,7 @@ mod tests {
             network: Arc::new(Demo { elsewhere, quick: true }),
             control: Arc::new(Fake::new(folder.join("shared"))),
             post: Arc::new(crate::demo::Nowhere),
+            shop: Arc::new(crate::update::made_up::Shelf::new(folder)),
             own: folder.into(),
         }
     }
@@ -1733,6 +1779,91 @@ mod tests {
         t.frame();
         let texts = t.frame();
         assert!(texts.iter().any(|x| x == "Where it is connected"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_new_version_is_offered_fetched_and_put_in_place() {
+        use crate::screens::update::Stage;
+        let mut t = Test::new("update", false);
+        t.wait(|a| a.data.site != 0);
+        assert!(t.app().update_card().is_none());
+        t.app().check_update(true);
+        t.wait(|a| a.dialog.is_some());
+        let click = |t: &mut Test, label: &str| {
+            t.frame();
+            let texts = t.frame();
+            let notes = ["SNMP", "mạng tự vẽ", "1.000 dòng"];
+            let wrong = |x: &&String| vietnamese(x) && !notes.iter().any(|n| x.contains(n));
+            assert!(!texts.iter().any(|x| wrong(&x)), "{texts:?}");
+            assert!(texts.iter().any(|x| x == label), "{label} in {texts:?}");
+            let event = |pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            t.frame_with(vec![event(true), event(false)]);
+        };
+        click(&mut t, "Load and update");
+        t.wait(|a| matches!(a.update.stage, Stage::Ready));
+        assert_eq!(t.app().update_card().unwrap().0, "Version 9.2.0 is ready");
+        // What is not saved stops it.
+        t.app().edit_site().unwrap().notes = "Second floor".into();
+        click(&mut t, "Update now");
+        assert!(matches!(t.app().dialog, Some(Dialog::Unsaved { then: Then::Update })));
+        t.app().discard_edits();
+        t.app().dialog = None;
+        t.app().attempt(Then::Update);
+        assert!(t.app().update.is_installing());
+        t.wait(|a| a.close_now);
+        assert_eq!(std::fs::read(t.folder.join("app/BSIPScanner.exe")).unwrap(), b"a new exe");
+        assert_eq!(t.app().settings.update_notes.lines().count(), 3);
+        t.frame();
+
+        // The new version says so once.
+        t.app().settings.version = "0.0.9".into();
+        t.app().begin_updates();
+        click(&mut t, "Close");
+        assert!(t.app().dialog.is_none());
+        t.app().begin_updates();
+        assert!(t.app().dialog.is_none());
+    }
+
+    #[test]
+    fn a_version_can_be_skipped_or_wait_for_the_next_start() {
+        use crate::screens::update::Stage;
+        use crate::update::Fault;
+        let mut t = Test::new("later", false);
+        t.wait(|a| a.data.site != 0);
+        t.app().check_update(false);
+        t.wait(|a| a.update_card().is_some());
+        assert!(t.app().dialog.is_none(), "nobody asked");
+        t.app().settings.update_skip = "9.2.0".into();
+        assert!(t.app().update_card().is_none());
+        for fault in [
+            Fault::NoAnswer,
+            Fault::Untrusted,
+            Fault::ReadOnly,
+            Fault::DoesNotStart("why.txt".into()),
+            Fault::Other("full".into()),
+        ] {
+            t.app().update_news(crate::update::News::Installed(Err(fault)));
+            t.app().go(Screen::Settings);
+            t.frame();
+            let texts = t.frame();
+            assert!(texts.iter().all(|x| !vietnamese(x)), "{texts:?}");
+            t.app().dialog = None;
+        }
+        let version = crate::update::Version::read("9.2.0").unwrap();
+        let folder = t.folder.clone();
+        t.app().worker.fetch_update(folder, version);
+        t.wait(|a| matches!(a.update.stage, Stage::Ready));
+        t.app().dialog = None;
+        t.app().settings.update_later = true;
+        t.app().begin_updates();
+        t.wait(|a| a.close_now);
+        assert!(!t.app().settings.update_later);
     }
 
     #[test]

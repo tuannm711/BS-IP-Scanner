@@ -1,0 +1,2 @@
+# The public key that new versions are signed with: 128 hexadecimal digits on a line of their own.
+# scripts/new-update-key.ps1 writes it. Without a key the app only tells about new versions.

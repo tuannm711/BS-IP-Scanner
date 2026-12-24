@@ -80,14 +80,17 @@ should be there, and seven checks.
 Schema 6, one transaction per device that was read:
 
 - `snmp_access`: site, name, version, user, algorithms, and the secrets encrypted by Windows for this
-  computer. They are never in an export, a backup of the profiles, or the log.
+  computer. They are never in an export, a backup of the profiles, or the log. The copies of the whole
+  database before an update do have them, still encrypted, in the folder of the data.
 - `snmp_use`: which access is for which device.
-- `gear`, `gear_port`, `gear_vlan`, `gear_member`, `gear_mac`, `gear_near`: the last good reading of a device. A
-  failed try keeps the old reading and says since when.
-- `gear_error`: the counter of errors of a port over the last 24 hours, for "errors in 24 hours".
-- `link`: connections recorded by hand.
+- `gear`, `gear_port`, `gear_vlan`, `gear_learned`, `gear_near`, `gear_address`: the last good reading of a
+  device. A failed try keeps the old reading and says since when.
+- `gear_error`: the counter of errors of a port over the last 24 hours.
+- `seat`: where a device was seen last, and since when.
+- `box` and `link`: switches without an address, and connections, both recorded by hand.
 - `finding.place`: the port, so that two ports of one switch can have a finding each.
-- `monitor.gear_every`: minutes between two readings by the service, 0 for never.
+- `monitor.gear` and `monitor.gear_every`: does the service read switches, and how many minutes lie between
+  two readings (5 to 1,440).
 
 ## 6. Changes and monitoring
 
