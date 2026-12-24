@@ -241,7 +241,13 @@ pub enum Look {
 pub fn flaws(view: &View, issues: &[Issue], at: At, errors: i64) -> Vec<Flaw> {
     let Some(port) = view.port(at) else { return vec![] };
     let mut out = Vec::new();
-    if port.is_slow() {
+    // Many of these can do no more than 100 Mbps, and need no more.
+    let plain = |k: &Known| {
+        use Kind::{Camera, IpPhone, Printer, SmartHome, Tv};
+        matches!(k.kind, Some(Camera | IpPhone | Printer | SmartHome | Tv))
+            && view.map.places.get(&k.id).is_some_and(|p| p.seen == Some(at))
+    };
+    if port.is_slow() && !view.known.iter().any(plain) {
         out.push(Flaw::Slow { fastest: port.fastest.unwrap_or(0) });
     }
     if errors > MANY_ERRORS {

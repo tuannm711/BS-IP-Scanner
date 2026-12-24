@@ -5,10 +5,12 @@ use super::log::Log;
 use super::place::{Finder, Place};
 use crate::i18n::{local_seconds, set_english, tr};
 use crate::network::{connections, Connection, Network};
+use crate::infra::short_port;
+use crate::reading;
 use crate::run::{identities, known, run_scan, End, Finish, Step};
 use crate::settings::Settings;
 use crate::trf;
-use crate::words::{self, tells_address, Fact, Who};
+use crate::words::{self, tells_address, Fact, Spot, Who};
 use bsip_core::findings;
 use bsip_core::mac::Mac;
 use bsip_core::monitor::incident::{incidents, Kind as Lasting, What};
@@ -77,6 +79,7 @@ enum Done {
     Asked { site: i64, time: i64, answers: Vec<(i64, Answer)> },
     Step(Step),
     Scanned(Box<Finish>),
+    Read { site: i64, answers: Vec<(i64, reading::Answer)> },
     Sent(Vec<(i64, Result<(), SendError>)>),
 }
 
@@ -96,6 +99,8 @@ struct Plan {
     watches: Vec<Watch>,
     schedules: Vec<(Schedule, i64)>,
     devices: HashMap<i64, (Ipv4Addr, Option<Mac>)>,
+    /// When the switches were read last, by whomever. None when nobody is to be read.
+    last_reading: Option<i64>,
 }
 
 pub struct Service {
@@ -120,6 +125,9 @@ pub struct Service {
     next_round: i64,
     tracks: HashMap<i64, Track>,
     scan: Option<Scan>,
+    /// Switches are being read.
+    reading: Option<StopFlag>,
+    next_reading: i64,
     sending: bool,
     next_send: i64,
     /// Something may have been kept back in the quiet hours.
@@ -156,6 +164,8 @@ impl Service {
             next_round: 0,
             tracks: HashMap::new(),
             scan: None,
+            reading: None,
+            next_reading: 0,
             sending: false,
             next_send: 0,
             held: true,
@@ -188,6 +198,10 @@ impl Service {
 
     /// Saves what the running scan has found and says goodbye.
     fn end(&mut self, now: i64) {
+        if let Some(stop) = &self.reading {
+            // The window reads them, or the next service.
+            stop.stop();
+        }
         if let Some(scan) = &self.scan {
             scan.stop.stop();
             while self.scan.is_some() {
@@ -206,7 +220,7 @@ impl Service {
         if now < self.last_tick {
             // Somebody set the clock back.
             (self.next_look, self.next_round, self.next_beat) = (now, now, now);
-            (self.next_send, self.next_clean) = (now, now);
+            (self.next_send, self.next_clean, self.next_reading) = (now, now, now);
         }
         self.last_tick = now;
         while let Ok(done) = self.rx.try_recv() {
@@ -225,6 +239,7 @@ impl Service {
         if state == State::Running {
             self.round(now)?;
             self.schedules(now)?;
+            self.read_switches(now)?;
             self.summary(now)?;
         }
         self.keep_scan(state, now)?;
@@ -279,11 +294,13 @@ impl Service {
         let devices = self.store.devices(id)?;
         let devices = devices.into_iter().map(|d| (d.id, (d.ip, d.mac))).collect();
         let schedules = self.store.schedules(id)?;
+        let last_reading = self.store.last_reading(id)?;
         if before != Some((id, monitor.every)) {
             self.next_round = now;
         }
         if before.map(|(site, _)| site) != Some(id) {
             self.tracks.clear();
+            self.next_reading = now;
         }
         // Outages that were open when the service ended go on, and those of targets that nobody
         // watches any more end.
@@ -315,7 +332,7 @@ impl Service {
         if !over.is_empty() {
             self.store.save_round(now, monitor.every.into(), &[], &over)?;
         }
-        self.plan = Some(Plan { site, monitor, watches, schedules, devices });
+        self.plan = Some(Plan { site, monitor, watches, schedules, devices, last_reading });
         Ok(())
     }
 
@@ -361,6 +378,15 @@ impl Service {
                 }
             }
             Done::Scanned(finish) => self.scanned(&finish, now)?,
+            Done::Read { site, answers } => {
+                self.reading = None;
+                let new = reading::keep(&mut self.store, site, &answers, now)?;
+                self.store.bump()?;
+                self.open(self.plan.as_ref().map(|p| p.site.id), now)?;
+                if self.plan.as_ref().is_some_and(|p| p.site.id == site) {
+                    self.tell_switches(&new, now)?;
+                }
+            }
             Done::Sent(all) => {
                 self.sending = false;
                 for (id, answer) in all {
@@ -820,6 +846,51 @@ impl Service {
         Ok(())
     }
 
+    /// Asks the switches when it is time. Whoever asked them last, also the window, counts.
+    fn read_switches(&mut self, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = &self.plan else { return Ok(()) };
+        let Some(last) = plan.last_reading.filter(|_| plan.monitor.gear) else { return Ok(()) };
+        let (site, every) = (plan.site.id, i64::from(plan.monitor.gear_every) * 60);
+        let due = self.next_reading.max(last.min(now) + every);
+        if self.reading.is_some() || now < due || !self.is_still_there(now) {
+            return Ok(());
+        }
+        // Also when nothing can be saved it is not tried every second.
+        self.next_reading = now + every;
+        let jobs = reading::jobs(&self.store, site, None)?;
+        let stop = StopFlag::default();
+        self.reading = Some(stop.clone());
+        let (network, tx) = (self.outside.network.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let answers = reading::ask(network.as_ref(), jobs, &stop, |_, _| {});
+            let _ = tx.send(Done::Read { site, answers });
+        });
+        Ok(())
+    }
+
+    /// One notice for everything of a kind that the switches told.
+    fn tell_switches(
+        &mut self,
+        new: &[findings::Finding],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        for kind in Kind::ALL {
+            let these = || new.iter().filter(|f| Kind::of(f.kind) == Some(kind));
+            let ids: Vec<i64> = these().map(|f| f.device).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let spot = |(f, who): (&findings::Finding, Who)| Spot {
+                who,
+                port: short_port(&f.place).into(),
+                detail: f.detail.clone(),
+            };
+            let spots = these().zip(self.who(&ids, true)?).map(spot).collect();
+            self.tell(kind, Fact::Switches(kind, spots), now)?;
+        }
+        Ok(())
+    }
+
     /// The scan in the database that this service runs now.
     fn running_scan(&self) -> Option<i64> {
         let site = self.scan.as_ref()?.site;
@@ -828,6 +899,9 @@ impl Service {
 
     /// Says that it still scans, or stops when it must not go on here.
     fn keep_scan(&mut self, state: State, now: i64) -> Result<(), StoreError> {
+        if let Some(stop) = self.reading.as_ref().filter(|_| state != State::Running) {
+            stop.stop();
+        }
         let Some(scan) = &mut self.scan else { return Ok(()) };
         if state != State::Running {
             scan.stop.stop();
@@ -1003,7 +1077,9 @@ mod tests {
     use bsip_core::monitor::Hours;
     use bsip_core::net::Adapter;
     use bsip_core::probe::{Names, PingReply};
+    use bsip_core::infra::{Learned, Port, Reading};
     use bsip_core::site::Range;
+    use bsip_core::snmp::{Login, Trouble};
     use bsip_core::store::{Owner, Status};
     use std::collections::HashSet;
     use std::io;
@@ -1027,6 +1103,9 @@ mod tests {
         asked: usize,
         sent: Vec<String>,
         answer: Option<SendError>,
+        /// What the switch at `.2` tells, and how often it was asked.
+        switch: Option<Reading>,
+        readings: usize,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<World>>);
@@ -1051,6 +1130,12 @@ mod tests {
         }
         fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {
             Ok(Box::new(self.clone()))
+        }
+        fn read(&self, at: Ipv4Addr, _: Login, _: &StopFlag) -> Result<Reading, Trouble> {
+            assert_eq!(at, ip(2), "nobody else has an access");
+            let mut w = self.world();
+            w.readings += 1;
+            w.switch.clone().ok_or(Trouble::Silent)
         }
     }
 
@@ -1172,11 +1257,14 @@ mod tests {
             let now = self.now;
             let s = self.service.as_mut().unwrap();
             s.tick(now).unwrap();
-            while s.looking || s.asking || s.sending || s.scan.is_some() {
+            let busy = |s: &Service| {
+                s.looking || s.asking || s.sending || s.scan.is_some() || s.reading.is_some()
+            };
+            while busy(s) {
                 let done = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
                 s.done(done, now).unwrap();
                 // An answer can start the next question.
-                if !(s.looking || s.asking || s.sending || s.scan.is_some()) {
+                if !busy(s) {
                     s.tick(now).unwrap();
                 }
             }
@@ -1309,6 +1397,65 @@ mod tests {
         t.minutes(1);
         assert_eq!(t.window.scan_list(t.site).unwrap().len(), 3);
         assert!(t.told().is_empty(), "nobody is new twice");
+    }
+
+    #[test]
+    fn switches_are_read_by_schedule_and_only_here() {
+        use crate::service::secret::{seal, Purpose};
+        let port = |index: u32| Port {
+            index,
+            name: format!("gi{index}"),
+            enabled: true,
+            up: true,
+            speed: 1_000,
+            native: Some(1),
+            ..Port::default()
+        };
+        // A device that has another port each time.
+        let reading = |at: u32| Reading {
+            ports: (1..=8).map(port).collect(),
+            learned: vec![Learned { mac: mac(5), port: at, vlan: Some(1) }],
+            ..Reading::default()
+        };
+        let mut t = Test::new("switches");
+        t.minutes(40);
+        assert_eq!(t.fake.world().readings, 0, "nobody said how to read a switch");
+        t.fake.world().switch = Some(reading(3));
+        // This kind of notice is off until the user wants it.
+        let all = Monitor { on: true, kinds: Kind::ALL.to_vec(), ..Monitor::default() };
+        t.window.save_monitor(t.site, &all).unwrap();
+        let gear = t.window.devices(t.site).unwrap().iter().find(|d| d.ip == ip(2)).unwrap().id;
+        let access = bsip_core::store::Access {
+            name: "Tủ mạng".into(),
+            version: 2,
+            secret: seal(Purpose::Snmp, "mau-doc").unwrap(),
+            ..Default::default()
+        };
+        t.window.save_access(t.site, &access, &[gear]).unwrap();
+        t.minutes(1);
+        assert_eq!(t.fake.world().readings, 1);
+        assert!(t.told().is_empty(), "the first reading has nothing to compare with");
+        t.minutes(29);
+        assert_eq!(t.fake.world().readings, 1);
+        t.fake.world().switch = Some(reading(7));
+        t.minutes(1);
+        assert_eq!(t.fake.world().readings, 2);
+        assert_eq!(t.told(), ["pc-5 đổi chỗ cắm"]);
+        let open = t.window.open_findings(t.site).unwrap();
+        assert!(open.iter().any(|f| f.finding.kind == findings::Kind::Moved));
+        // The window has just asked.
+        t.now += 20 * 60;
+        t.window.reading_failed(gear, "silent", t.now).unwrap();
+        t.minutes(20);
+        assert_eq!(t.fake.world().readings, 2);
+        t.fake.world().cable_out = true;
+        t.minutes(60);
+        assert_eq!(t.fake.world().readings, 2, "nothing is asked elsewhere");
+        t.fake.world().cable_out = false;
+        let off = Monitor { on: true, gear: false, ..Monitor::default() };
+        t.window.save_monitor(t.site, &off).unwrap();
+        t.minutes(60);
+        assert_eq!(t.fake.world().readings, 2);
     }
 
     #[test]

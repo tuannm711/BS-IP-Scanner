@@ -93,6 +93,24 @@ pub fn clock(time: i64) -> String {
     local(time).format("%H:%M").to_string()
 }
 
+/// `1 port`, `2 ports`, `2 cổng`.
+pub fn count(n: usize, vietnamese: &str, one: &str, more: &str) -> String {
+    format!("{n} {}", tr(vietnamese, if n == 1 { one } else { more }))
+}
+
+/// `1.284`, or `1,284` in English.
+pub fn grouped(number: i64) -> String {
+    let digits = number.unsigned_abs().to_string();
+    let mut out = String::from(if number < 0 { "-" } else { "" });
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push_str(tr(".", ","));
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// `today 09:42`, `yesterday 18:05`, `14/12/2026`.
 pub fn when(time: i64, now: i64) -> String {
     match days_ago(time, now) {
@@ -188,5 +206,7 @@ mod tests {
         assert_eq!(days_until("12/03/2027", now), Some(78));
         assert_eq!(days_until("23/12/2026", now), Some(-1));
         assert_eq!(days_until("31/02/2027", now), None);
+        let texts = [0, 999, 1_284, -12_345, 1_000_000].map(grouped);
+        assert_eq!(texts, ["0", "999", "1.284", "-12.345", "1.000.000"]);
     }
 }

@@ -1,9 +1,10 @@
 //! The Changes screen: what looked unusual after a scan.
 
-use super::{empty, line};
+use super::{empty, infra, line};
 use super::monitor::{incident_look, View};
 use crate::app::{App, Dialog, Handled, Then};
 use crate::i18n::{now, tr, when};
+use crate::infra::short_port;
 use crate::icons::Icon;
 use crate::theme::{self, pal, Kind as Look, Tone};
 use crate::{icons, trf};
@@ -27,6 +28,12 @@ fn icon_of(kind: Kind) -> Icon {
         Kind::NewDevice => icons::UNKNOWN,
         Kind::WrongVlan | Kind::MacChanged => icons::SWAP,
         Kind::FixedIpTaken => icons::PLACE,
+        Kind::Moved => icons::SWAP,
+        Kind::PortErrors => icons::SOCKET,
+        Kind::HiddenSwitch => icons::SWITCH,
+        Kind::LineDown => icons::UNPLUG,
+        Kind::PortVlans => icons::VLAN,
+        Kind::Firmware => icons::CHIP,
     }
 }
 
@@ -145,11 +152,111 @@ pub fn describe(
                 f.detail
             ),
         ),
+        Kind::Moved => {
+            let mut parts = f.detail.split('\t');
+            let mut part = || parts.next().unwrap_or("?");
+            let (gear, port, now) = (part(), short_port(part()), part());
+            (
+                trf!("{} đổi chỗ cắm", "{} is at another port", name),
+                trf!(
+                    "Trước ở cổng {} của {}, giờ ở cổng {} của {}.",
+                    "It was at port {} of {} and is at port {} of {} now.",
+                    port,
+                    gear,
+                    short_port(&f.place),
+                    now
+                ),
+            )
+        }
+        Kind::PortErrors => (
+            trf!(
+                "Cổng {} của {} nhận nhiều gói hỏng",
+                "Port {} of {} receives damaged packets",
+                short_port(&f.place),
+                name
+            ),
+            trf!(
+                "{} gói trong 24 giờ. Thường do dây hoặc đầu bấm; hãy thử thay dây.",
+                "{} packets in 24 hours. Usually the cable or its plug; try another cable.",
+                crate::i18n::grouped(f.detail.parse().unwrap_or(0))
+            ),
+        ),
+        Kind::HiddenSwitch => (
+            trf!(
+                "Có switch lạ sau cổng {} của {}",
+                "An unknown switch behind port {} of {}",
+                short_port(&f.place),
+                name
+            ),
+            trf!(
+                "{} thiết bị cùng ở sau cổng này, mà không switch nào tự giới thiệu.",
+                "{} devices are behind this port, and no switch there introduced itself.",
+                f.detail
+            ),
+        ),
+        Kind::LineDown => (
+            trf!("Đứt đường nối {} – {}", "The line {} – {} is down", name, f.detail),
+            trf!(
+                "Cổng {} của {} không còn tín hiệu.",
+                "Port {} of {} has no signal any more.",
+                short_port(&f.place),
+                name
+            ),
+        ),
+        Kind::PortVlans => {
+            let (removed, added) = f.detail.split_once('\t').unwrap_or((&f.detail, ""));
+            let port = short_port(&f.place);
+            let title = match (removed, added) {
+                (gone, "") => trf!(
+                    "VLAN {} bị bỏ khỏi cổng {} của {}",
+                    "VLAN {} was taken from port {} of {}",
+                    gone,
+                    port,
+                    name
+                ),
+                ("", new) => trf!(
+                    "VLAN {} được thêm vào cổng {} của {}",
+                    "VLAN {} was added to port {} of {}",
+                    new,
+                    port,
+                    name
+                ),
+                _ => trf!(
+                    "Cổng {} của {} đổi VLAN",
+                    "Port {} of {} has other VLANs",
+                    port,
+                    name
+                ),
+            };
+            let text = match (removed, added) {
+                ("" , _) => tr(
+                    "Cổng này nối sang switch khác. Bình thường nếu bạn vừa cấu hình lại.",
+                    "This port leads to another switch. Fine if you just changed it.",
+                )
+                .to_string(),
+                (_, "") => tr(
+                    "Cổng này nối sang switch khác, nên thiết bị ở phía kia có thể mất mạng.",
+                    "This port leads to another switch, so devices behind it may be cut off.",
+                )
+                .to_string(),
+                _ => trf!("Bỏ {}, thêm {}.", "Taken away: {}. Added: {}.", removed, added),
+            };
+            (title, text)
+        }
+        Kind::Firmware => {
+            let (old, new) = f.detail.split_once('\t').unwrap_or((&f.detail, "?"));
+            (
+                trf!("{} có phần mềm khác", "{} has other firmware", name),
+                trf!("Trước là {}, giờ là {}.", "It was {} and is {} now.", old, new),
+            )
+        }
     }
 }
 
 enum Action {
     Show(i64),
+    /// A switch, and one of its ports.
+    Switch(i64, Option<u32>),
     History(Goal),
     Done(Handled, String),
 }
@@ -238,6 +345,9 @@ impl App {
         });
         match action {
             Some(Action::Show(device)) => self.attempt(Then::Show(device)),
+            Some(Action::Switch(gear, port)) => {
+                self.attempt(Then::Infra(infra::View::Switch(gear, port)));
+            }
             Some(Action::History(goal)) => self.attempt(Then::Watch(View::History(goal))),
             Some(Action::Done(what, title)) => {
                 self.dialog = Some(Dialog::Handle { what, title, note: String::new() });
@@ -249,6 +359,24 @@ impl App {
     fn describe(&self, f: &Finding) -> (String, String) {
         let row = self.rows.iter().find(|r| r.device == Some(f.device));
         describe(f, &self.data.devices, self.site(), row)
+    }
+
+    /// The switch and the port that a finding is about, when it is about one that was read.
+    fn port_of(&self, f: &Finding) -> Option<(i64, Option<u32>)> {
+        let infra = &self.data.infra;
+        match f.kind {
+            Kind::Moved => {
+                let (gear, port) = infra.map.places.get(&f.device)?.seen?;
+                Some((gear, Some(port)))
+            }
+            Kind::PortErrors | Kind::HiddenSwitch | Kind::LineDown | Kind::PortVlans => {
+                let ports = &infra.reading(f.device)?.ports;
+                let port = ports.iter().find(|p| infra.port_name((f.device, p.index)) == f.place);
+                Some((f.device, port.map(|p| p.index)))
+            }
+            Kind::Firmware => infra.reading(f.device).map(|_| (f.device, None)),
+            _ => None,
+        }
     }
 
     /// The icon, the headline and the sentence of an entry.
@@ -275,11 +403,20 @@ impl App {
             let is_done = ui.add(done).clicked();
             let label = match entry {
                 Entry::Incident(_) => tr("Xem lịch sử", "Show history"),
+                Entry::Finding(f) if self.port_of(&f.finding).is_some() => {
+                    tr("Xem trên switch", "Show at switch")
+                }
                 _ => tr("Xem thiết bị", "Show device"),
             };
             let show = ui.add(theme::button(Look::Secondary, label)).clicked();
             let (what, goal) = match entry {
-                Entry::Finding(f) => (Handled::Finding(f.id), Action::Show(f.finding.device)),
+                Entry::Finding(f) => {
+                    let goal = match self.port_of(&f.finding) {
+                        Some((gear, port)) => Action::Switch(gear, port),
+                        None => Action::Show(f.finding.device),
+                    };
+                    (Handled::Finding(f.id), goal)
+                }
                 Entry::Incident(i) => {
                     (Handled::Outages(i.ids()), Action::History(i.outages[0].goal))
                 }

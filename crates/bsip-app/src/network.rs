@@ -1,15 +1,23 @@
 //! The network this computer is in. A trait, so that tests and the demonstration need no network.
 
 use bsip_core::mac::Mac;
+use bsip_core::infra::read::read;
+use bsip_core::infra::Reading;
 use bsip_core::net::Adapter;
 use bsip_core::probe::Prober;
+use bsip_core::scan::StopFlag;
 use bsip_core::site::{Presence, Site};
+use bsip_core::snmp::{self, Limits, Login, Session, Trouble, Udp};
 use std::io;
 use std::net::Ipv4Addr;
 
 pub trait Network: Send + Sync {
     fn adapters(&self) -> io::Result<Vec<Adapter>>;
     fn prober(&self) -> io::Result<Box<dyn Prober + Send>>;
+    /// Everything a switch or router tells over SNMP. A network of tests has none that answers.
+    fn read(&self, _: Ipv4Addr, _: Login, _: &StopFlag) -> Result<Reading, Trouble> {
+        Err(Trouble::Silent)
+    }
 }
 
 pub struct WindowsNetwork;
@@ -21,6 +29,11 @@ impl Network for WindowsNetwork {
 
     fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {
         Ok(Box::new(bsip_core::win::WindowsProber::new()?))
+    }
+
+    fn read(&self, ip: Ipv4Addr, login: Login, stop: &StopFlag) -> Result<Reading, Trouble> {
+        let wire = Udp::new(ip, snmp::PORT).map_err(|_| Trouble::Silent)?;
+        read(&mut Session::new(wire, login, Limits::default(), stop.clone()))
     }
 }
 

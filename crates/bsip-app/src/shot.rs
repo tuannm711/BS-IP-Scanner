@@ -4,6 +4,7 @@
 
 use crate::app::{App, Dialog, Screen};
 use crate::book::Ask;
+use crate::screens::infra;
 use crate::screens::monitor::asks::{Bot, Choice, Plan as Schedule};
 use crate::screens::monitor::View;
 use crate::screens::profiles::asks::{self, Question};
@@ -61,10 +62,48 @@ impl App {
                 self.go(Screen::Tools);
                 value.split('+').for_each(|ip| self.add_ping(ip));
             }
+            "place" => {
+                self.go(Screen::Tools);
+                self.tools_ui.finds = true;
+                self.tools_ui.search.ask(value);
+            }
             "trace" => self.start_trace(value),
             "minute" => crate::demo::fill_minute(&mut self.tools_ui.targets),
             "sites" => self.go(Screen::Sites),
             "monitor" => self.go(Screen::Monitor),
+            "infra" => {
+                self.go(Screen::Infra);
+                let (part, about) = value.split_once(':').unwrap_or((value, ""));
+                let device = self.data.devices.iter().find(|d| d.ip.to_string() == about);
+                let device = device.map_or(0, |d| d.id);
+                let all = infra::View::default();
+                self.show_infra(match part {
+                    "gears" => infra::View::Gears,
+                    "switch" => infra::View::Switch(device, None),
+                    "vlans" => infra::View::Vlans,
+                    "vlan" => infra::View::Vlan(about.parse().unwrap_or(1)),
+                    _ => all,
+                });
+                self.infra_ui.gear = Some(device).filter(|d| *d > 0);
+            }
+            "shade" => {
+                self.infra_ui.shade = match value.parse() {
+                    Ok(vlan) => infra::Shade::Vlan(vlan),
+                    Err(_) => infra::Shade::Speed,
+                };
+            }
+            "accesses" => self.dialog = Some(Dialog::Accesses),
+            "access" => {
+                let mut form = infra::asks::Form::new(self);
+                form.version = value.parse().unwrap_or(2);
+                self.dialog = Some(Dialog::Access(Box::new(form)));
+            }
+            "answers" => {
+                self.ask_switches(None);
+                self.dialog = Some(Dialog::Answers);
+            }
+            "record" => self.dialog = Some(Dialog::Record(infra::asks::Joint::new(None))),
+            "export" => self.dialog = Some(Dialog::ExportInfra(Default::default())),
             "setup" => self.attempt(crate::app::Then::Watch(View::Setup)),
             "history" => {
                 let ip = value.parse().ok();

@@ -315,7 +315,8 @@ impl Store {
     }
 
     /// Saves where devices are and what changed. A finding that the user settled in the last day
-    /// does not come back. Returns those that are new.
+    /// does not come back; the number of damaged packets makes no other finding. Returns those
+    /// that are new.
     pub fn save_changes(
         &mut self,
         seats: &[Seat],
@@ -338,7 +339,8 @@ impl Store {
                 "INSERT INTO finding (device_id, kind, ip, detail, created, place)
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM device WHERE id = ?1)
                  AND NOT EXISTS (SELECT 1 FROM finding WHERE device_id = ?1 AND kind = ?2
-                 AND place = ?6 AND detail = ?4 AND handled > ?5 - 86400)
+                 AND place = ?6 AND (detail = ?4 OR kind = 'port_errors')
+                 AND handled > ?5 - 86400)
                  ON CONFLICT DO NOTHING",
                 params![f.device, f.kind.code(), u32::from(f.ip), f.detail, now, f.place],
             )?;

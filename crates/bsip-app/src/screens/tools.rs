@@ -1,6 +1,7 @@
 //! The Tools screen: continuous ping of several targets, and the way to one of them.
 
 use super::{empty, foot, line};
+use super::infra::find::Search;
 use crate::app::App;
 use crate::i18n::{decimal, tr};
 use crate::measure::News;
@@ -66,6 +67,9 @@ pub struct ToolsUi {
     trace_text: String,
     pub targets: Vec<Target>,
     trace: Option<Trace>,
+    /// The other tool is shown: where a device is connected.
+    pub finds: bool,
+    pub search: Search,
     last_id: u64,
 }
 
@@ -217,8 +221,17 @@ impl App {
             "Đo đường truyền tới một thiết bị hoặc một địa chỉ bên ngoài",
             "Measure the connection to a device or to an address outside",
         );
+        let views = [
+            (false, tr("Đo đường truyền", "Measure")),
+            (true, tr("Tìm nơi cắm", "Find the port")),
+        ];
+        theme::views(ui, head, &mut self.tools_ui.finds, &views);
         let at = head.left_center() + vec2(x, 2.0);
-        theme::text(ui.painter(), at, 600.0, about, theme::regular(13.0), pal().text2);
+        let room = head.width() - x - 270.0;
+        theme::text(ui.painter(), at, room, about, theme::regular(13.0), pal().text2);
+        if self.tools_ui.finds {
+            return self.find_place(ui, rest);
+        }
         let share = if rest.width() < 1000.0 { 0.6 } else { 0.633 };
         let (left, right) =
             rest.split_left_right_at_x(rest.left() + (rest.width() - 16.0) * share);
@@ -514,7 +527,7 @@ impl App {
 }
 
 /// The title of a card, and what it does as far as there is room.
-fn card_title(ui: &Ui, rect: Rect, title: &str, about: &str) {
+pub(in crate::screens) fn card_title(ui: &Ui, rect: Rect, title: &str, about: &str) {
     let p = pal();
     let at = rect.left_center();
     let painted = theme::text(ui.painter(), at, rect.width(), title, theme::semi(16.0), p.text);
@@ -526,7 +539,12 @@ fn card_title(ui: &Ui, rect: Rect, title: &str, about: &str) {
 }
 
 /// A field with a button behind it. True when the button or Enter is pressed.
-fn input_line(ui: &mut Ui, rect: Rect, field: egui::TextEdit, button: theme::Button) -> bool {
+pub(in crate::screens) fn input_line(
+    ui: &mut Ui,
+    rect: Rect,
+    field: egui::TextEdit,
+    button: theme::Button,
+) -> bool {
     let width = rect.width() - button.natural_width(ui) - 8.0;
     let field = field.desired_width(width - 20.0);
     let clicked = theme::at_right(ui, rect, |ui| ui.add(button).clicked());

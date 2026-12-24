@@ -1,15 +1,18 @@
 //! The Devices screen: everything ever seen at the site, and what the user knows about it.
 
 use super::about::{self, confidence_name, kind_icon, kind_name, kind_text, vendor_text};
+use super::infra::asks::Joint;
+use super::infra::chart::{place_card, Wish};
 use super::monitor::View;
 use super::{line, menu, name_of, no_match, split};
-use crate::app::{App, Then};
+use crate::app::{App, Dialog, Then};
 use crate::i18n::{date, now, tr, when_short};
 use crate::model::Row;
 use crate::theme::{self, pal, Basis, Column, Kind, MenuItem, Tone};
 use crate::{icons, trf};
 use bsip_core::device::{Details, State};
 use bsip_core::identify::{Confidence, Kind as IdKind};
+use bsip_core::infra::map::Node;
 use bsip_core::monitor::incident::Kind as Lasting;
 use bsip_core::monitor::{Goal, Hours, MAX_WATCHED};
 use eframe::egui::{self, pos2, vec2, CornerRadius, Frame, Margin, Rect, Sense, Ui};
@@ -308,6 +311,7 @@ impl App {
         let mut form = typed.map_or_else(|| saved.clone(), |(_, form)| form);
 
         let mut watch = None;
+        let mut wish = None;
         theme::page(ui, inner, "form", |ui| {
             let width = ui.available_width();
             let (label, tone) = theme::state_badge(row.state);
@@ -364,6 +368,10 @@ impl App {
                 watch = self.watch_card(ui, device.id);
                 ui.add_space(4.0);
             }
+            wish = place_card(ui, &self.data.infra, device.id);
+            if !self.data.infra.is_empty() {
+                ui.add_space(4.0);
+            }
             let title = tr("Thông tin bạn ghi", "What you know");
             theme::label(ui, title, theme::semi(14.0), p.text);
             let field = |ui: &mut Ui, label: &str, value: &mut String, width: f32| {
@@ -417,6 +425,17 @@ impl App {
             });
         });
         self.devices_ui.form = (changed && !discard).then_some((device.id, form));
+        match wish {
+            Some(Wish::Port(at)) => self.show_port(at),
+            Some(Wish::Write) => {
+                let joint = Joint::new(Some(Node::Device(device.id)));
+                self.dialog = Some(Dialog::Record(joint));
+            }
+            Some(Wish::Forget(record)) => {
+                self.worker.delete_record(self.settings.site, record);
+            }
+            None => {}
+        }
         match watch {
             Some(Watching::History) => {
                 let goal = Goal::Device(device.id);

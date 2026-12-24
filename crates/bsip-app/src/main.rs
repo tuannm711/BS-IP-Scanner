@@ -7,15 +7,20 @@ mod book;
 mod clip;
 #[cfg(debug_assertions)]
 mod demo;
+#[cfg(debug_assertions)]
+mod demo_gear;
 mod i18n;
 mod icons;
+mod infra;
 mod logo;
 mod measure;
 mod model;
 mod network;
 mod open;
+mod plate;
 mod png;
 mod print;
+mod reading;
 mod run;
 mod save;
 mod screens;

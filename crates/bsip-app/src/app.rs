@@ -5,7 +5,7 @@ use crate::i18n::{self, now, tr};
 use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection};
 use crate::screens::{
-    compare, devices, dialogs, monitor, profiles, scan, sites, start, tools,
+    compare, devices, dialogs, infra, monitor, profiles, scan, sites, start, tools,
 };
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 pub enum Screen {
     Scan,
     Devices,
+    Infra,
     Monitor,
     Changes,
     Tools,
@@ -88,6 +89,13 @@ pub enum Dialog {
     /// Without an index it is a new one.
     Schedule { index: Option<usize>, form: monitor::asks::Plan },
     Telegram(monitor::asks::Bot),
+    /// How the switches of the site are asked.
+    Accesses,
+    Access(Box<infra::asks::Form>),
+    /// What the devices answered that were just asked.
+    Answers,
+    Record(infra::asks::Joint),
+    ExportInfra(infra::export::Parts),
     Unsaved { then: Then },
     Closing { stopping: bool },
 }
@@ -109,6 +117,8 @@ pub enum Then {
     Device(Option<i64>),
     /// Go to the Devices screen and choose this one.
     Show(i64),
+    /// Go to the switches, to this part.
+    Infra(infra::View),
     /// Go to monitoring, to this part of it.
     Watch(monitor::View),
     /// Open a customer profile.
@@ -145,6 +155,9 @@ pub struct App {
     pub running: Option<Running>,
     /// Chosen devices are being asked again.
     pub identifying: bool,
+    /// The switches are asked, or were asked last.
+    pub asking: Option<infra::Asking>,
+    pub infra_ui: infra::InfraUi,
     /// What the last scan found out, until it is saved.
     found: BTreeMap<Ipv4Addr, Arc<Identity>>,
     pub ended: Option<Ended>,
@@ -227,6 +240,8 @@ impl App {
             screen: Screen::Scan,
             running: None,
             identifying: false,
+            asking: None,
+            infra_ui: Default::default(),
             found: BTreeMap::new(),
             ended: None,
             wanted: None,
@@ -278,6 +293,8 @@ impl App {
         self.compare_ui = Default::default();
         self.compare_ui.on = on;
         self.tools_ui = Default::default();
+        self.infra_ui = Default::default();
+        self.asking = self.asking.take().filter(|a| a.ended.is_none());
         self.scan_ui.targets = self.site().map(sites::range_text).unwrap_or_default();
         self.rows_old = true;
         self.worker.load(id);
@@ -416,6 +433,7 @@ impl App {
                     }
                     self.rows_old = true;
                 }
+                Msg::Reading(site, news) => self.reading_news(site, news),
                 Msg::Service(service) => self.service = *service,
                 Msg::Watching(w) if w.site == self.settings.site => {
                     self.watching = *w;
@@ -656,6 +674,10 @@ impl App {
                 self.devices_ui.filter = Default::default();
                 self.devices_ui.search.clear();
             }
+            Then::Infra(view) => {
+                self.go(Screen::Infra);
+                self.show_infra(view);
+            }
             Then::Watch(view) => {
                 self.go(Screen::Monitor);
                 self.monitor_ui.view = view;
@@ -752,6 +774,7 @@ impl App {
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| match self.screen {
             Screen::Scan => self.scan_screen(ui),
             Screen::Devices => self.devices_screen(ui),
+            Screen::Infra => self.infra_screen(ui),
             Screen::Monitor => self.monitor_screen(ui),
             Screen::Changes => self.changes_screen(ui),
             Screen::Tools => self.tools_screen(ui),
@@ -813,6 +836,7 @@ impl App {
             let work = [
                 (S::Scan, icons::SCAN, Tile::Violet, tr("Quét mạng", "Scan"), 0),
                 (S::Devices, icons::DEVICES, Tile::Blue, tr("Thiết bị", "Devices"), 0),
+                (S::Infra, icons::NETWORK, Tile::Lime, tr("Hạ tầng", "Network"), 0),
                 (S::Monitor, icons::GAUGE, Tile::Orange, tr("Giám sát", "Monitoring"), 0),
                 (S::Changes, icons::BELL, Tile::Yellow, tr("Thay đổi", "Changes"), open),
                 (S::Tools, icons::PULSE, Tile::Teal, tr("Công cụ", "Tools"), 0),
@@ -841,6 +865,8 @@ impl App {
                 // From the history of a device this goes back to the list.
                 self.attempt(match screen {
                     S::Monitor => Then::Watch(monitor::View::Overview),
+                    // From one switch back to the map.
+                    S::Infra => Then::Infra(infra::View::Map),
                     screen => Then::Go(screen),
                 });
             }
@@ -1014,9 +1040,10 @@ mod tests {
     use bsip_core::store::Store;
     use bsip_core::target::parse_targets;
 
-    const SCREENS: [Screen; 9] = [
+    const SCREENS: [Screen; 10] = [
         Screen::Scan,
         Screen::Devices,
+        Screen::Infra,
         Screen::Monitor,
         Screen::Changes,
         Screen::Tools,
@@ -1110,7 +1137,7 @@ mod tests {
         t.wait(|a| a.connections.is_some());
         t.app().scan_clicked();
         t.wait(|a| !a.data.open.is_empty() && a.running.is_none());
-        assert_eq!(t.app().rows.iter().filter(|r| r.online).count(), 93);
+        assert_eq!(t.app().rows.iter().filter(|r| r.online).count(), 96);
         t.app().scan_ui.selected = Some([192, 168, 1, 77].into());
         t.app().devices_ui.selected = t.app().rows[0].device;
         for screen in SCREENS {
@@ -1516,7 +1543,7 @@ mod tests {
         let rows: Vec<&Row> = app.rows.iter().filter(|r| r.online).collect();
         i18n::set_english(true);
         let table = app.device_table("Scan", &rows);
-        assert_eq!(table.rows.len(), 93);
+        assert_eq!(table.rows.len(), 96);
         assert!(table.rows.iter().all(|r| r.len() == table.head.len()));
         let camera = table.rows.iter().find(|r| r[0] == "192.168.1.34").unwrap();
         for text in ["CAM-CONG", "Camera", "DS-2CD2143G2-I", "44:19:B6:0A:7C:31", "Tổ bảo vệ"] {
@@ -1620,13 +1647,17 @@ mod tests {
 
     /// The filled office, which is watched for a week.
     fn watched(name: &str) -> Test {
+        filled(name, |file| crate::demo::fill_monitoring(file, false).unwrap())
+    }
+
+    fn filled(name: &str, more: fn(&std::path::Path)) -> Test {
         let mut t = Test::new(name, false);
         t.app = None;
         std::fs::remove_dir_all(&t.folder).unwrap();
         std::fs::create_dir_all(&t.folder).unwrap();
         let file = t.folder.join(DATA_FILE);
         crate::demo::fill(&file).unwrap();
-        crate::demo::fill_monitoring(&file, false).unwrap();
+        more(&file);
         let outside = outside(&t.folder, false);
         outside.control.start().unwrap();
         let mut app = App::open(&t.ctx, t.folder.clone(), outside).unwrap();
@@ -1634,6 +1665,116 @@ mod tests {
         t.app = Some(app);
         t.wait(|a| a.watching.site != 0 && a.connections.is_some() && a.data.site != 0);
         t
+    }
+
+    /// The office with its switches, which were read.
+    fn wired(name: &str) -> Test {
+        filled(name, |file| crate::demo_gear::fill(file).unwrap())
+    }
+
+    /// What the user or a device typed may be Vietnamese; the texts around it may not.
+    fn check_english(app: &App, texts: &[String]) {
+        let infra = &app.data.infra;
+        let mut own: Vec<String> = app.sites.iter().map(|s| s.name.clone()).collect();
+        let vlans = app.sites.iter().flat_map(|s| &s.vlans);
+        own.extend(vlans.flat_map(|v| [v.name.clone(), v.purpose.clone()]));
+        own.extend(infra.accesses.iter().map(|a| a.name.clone()));
+        own.extend(infra.saved.iter().map(|s| s.reading.about.place.clone()));
+        own.retain(|name| !name.is_empty());
+        own.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        for text in texts {
+            let mut rest = text.clone();
+            own.iter().for_each(|name| rest = rest.replace(name.as_str(), ""));
+            let rest = rest.replace(['“', '”', '…', '–'], "");
+            assert!(!vietnamese(&rest), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_view_of_the_network_is_filled_and_english() {
+        use infra::View;
+        let mut t = wired("wired");
+        let infra = t.app().data.infra.clone();
+        let id = |n: u8| infra.known.iter().find(|k| k.ip.octets() == [192, 168, 1, n]).unwrap().id;
+        let views = [
+            (View::Map, vec!["SW-TANG-2", "23 – 24", "Unknown switch"]),
+            (View::Gears, vec!["Cisco CBS350-24P", "DEMO2350A001", "2.0.12"]),
+            (View::Switch(id(2), None), vec!["PC-KETOAN-02", "100 Mbps"]),
+            (View::Switch(id(2), Some(12)), vec!["1,284"]),
+            (View::Switch(id(4), Some(4)), vec!["PC-KHO-02"]),
+            (View::Vlans, vec!["VLAN 99 is not declared", "PC-KHO-02 is in the wrong VLAN"]),
+            (View::Vlan(20), vec!["192.168.20.0/24", "Missing at port 24", "MAY-QUET-01"]),
+            (View::Vlan(30), vec!["CAM-SANH"]),
+        ];
+        for (view, wanted) in views {
+            t.app().attempt(Then::Infra(view));
+            t.frame();
+            let texts = t.frame();
+            for want in wanted {
+                assert!(texts.iter().any(|x| x.contains(want)), "{want} in {texts:?}");
+            }
+            check_english(t.app(), &texts);
+        }
+        for shade in [infra::Shade::Speed, infra::Shade::Vlan(20)] {
+            t.app().infra_ui.shade = shade;
+            t.app().attempt(Then::Infra(View::Map));
+            t.frame();
+            let texts = t.frame();
+            check_english(t.app(), &texts);
+        }
+        t.app().go(Screen::Tools);
+        t.app().tools_ui.finds = true;
+        t.app().tools_ui.search.ask("192.168.1.142");
+        t.frame();
+        let texts = t.frame();
+        assert!(texts.iter().any(|x| x == "PC-KHO-02 is at port 4 of SW-KHO"), "{texts:?}");
+        check_english(t.app(), &texts);
+        t.app().attempt(Then::Show(id(22)));
+        t.frame();
+        let texts = t.frame();
+        assert!(texts.iter().any(|x| x == "Where it is connected"), "{texts:?}");
+    }
+
+    #[test]
+    fn the_questions_about_switches_can_be_read_and_left() {
+        use infra::asks::{Form, Joint};
+        let mut t = wired("snmp");
+        let form = |t: &mut Test, version| {
+            let mut form = Form::new(t.app());
+            form.version = version;
+            Dialog::Access(Box::new(form))
+        };
+        let all = [
+            Dialog::Accesses,
+            form(&mut t, 2),
+            form(&mut t, 3),
+            Dialog::Record(Joint::new(None)),
+            Dialog::ExportInfra(Default::default()),
+        ];
+        for dialog in all {
+            t.app().dialog = Some(dialog);
+            t.frame();
+            let with = t.frame();
+            check_english(t.app(), &with);
+            let event = |pressed| egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            t.frame_with(vec![event(true), event(false)]);
+            assert!(t.app().dialog.is_none(), "Escape leaves it: {with:?}");
+        }
+        // Nobody answers in the network of the tests, and the answers say so.
+        t.app().ask_switches(None);
+        t.app().dialog = Some(Dialog::Answers);
+        t.wait(|a| !a.is_asking());
+        t.frame();
+        let texts = t.frame();
+        check_english(t.app(), &texts);
+        assert!(texts.iter().any(|x| x.starts_with("No answer.")), "{texts:?}");
+        assert_eq!(t.app().data.infra.saved.len(), 4, "what was read before stays");
     }
 
     #[test]

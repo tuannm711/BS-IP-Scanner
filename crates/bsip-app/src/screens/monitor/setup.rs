@@ -161,6 +161,25 @@ fn notice_texts(kind: Notice) -> (&'static str, &'static str) {
         }
         Notice::WrongVlan => (tr("Thiết bị ở sai VLAN", "A device is in the wrong VLAN"), ""),
         Notice::Slow => (tr("Phản hồi chậm", "Slow answers"), ""),
+        Notice::LineDown => (
+            tr("Cổng nối switch bị đứt", "A line between switches is down"),
+            tr("Cổng nối giữa hai thiết bị mạng", "Between two devices of the network"),
+        ),
+        Notice::NewSwitch => (
+            tr("Có switch lạ", "An unknown switch"),
+            tr(
+                "Nhiều máy cùng xuất hiện sau một cổng",
+                "Several devices appear behind one port",
+            ),
+        ),
+        Notice::VlanChanged => {
+            (tr("VLAN trên switch thay đổi", "The VLANs of a switch changed"), "")
+        }
+        Notice::Moved => (tr("Thiết bị đổi chỗ cắm", "A device is at another port"), ""),
+        Notice::PortErrors => (
+            tr("Cổng có nhiều gói hỏng", "A port with many damaged packets"),
+            tr("Hơn 1.000 gói trong 24 giờ", "More than 1,000 packets in 24 hours"),
+        ),
     }
 }
 
@@ -226,6 +245,7 @@ impl App {
             ui.columns(2, |columns| {
                 self.setup_left(&mut columns[0], &mut draft);
                 setup_right(&mut columns[1], &mut draft);
+                setup_switches(&mut columns[1], &mut draft, self.data.infra.uses.len());
                 let ui = &mut columns[1];
                 let changed = draft != saved && !self.monitor_ui.saving;
                 let read = draft.read();
@@ -378,7 +398,7 @@ fn setup_right(ui: &mut Ui, draft: &mut Draft) {
     let m = &mut draft.setup.monitor;
     group(ui, tr("Báo cho tôi khi", "Tell me about"), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        for kind in Notice::ALL {
+        for kind in Notice::ALL.into_iter().filter(|k| !k.is_of_switches()) {
             notice_line(ui, kind, &mut m.kinds);
         }
         ui.add_space(4.0);
@@ -418,6 +438,47 @@ fn setup_right(ui: &mut Ui, draft: &mut Draft) {
         });
     });
     ui.add_space(12.0);
+}
+
+/// How often the switches are read, and what is told about them.
+fn setup_switches(ui: &mut Ui, draft: &mut Draft, count: usize) {
+    let m = &mut draft.setup.monitor;
+    group(ui, tr("Switch và VLAN", "Switches and VLANs"), |ui| {
+        let name = tr("Đọc thiết bị mạng theo lịch", "Read the switches regularly");
+        let about = match count {
+            0 => tr(
+                "Chưa có thiết bị nào có cách đọc SNMP",
+                "No device has a way to be read over SNMP yet",
+            )
+            .to_string(),
+            n => trf!(
+                "Dịch vụ nền đọc {} thiết bị bằng các cách SNMP đã ghi",
+                "The service reads {} devices with the SNMP access you saved",
+                n
+            ),
+        };
+        setting(ui, name, &about, |ui| {
+            theme::toggle(ui, &mut m.gear);
+        });
+        ui.add_enabled_ui(m.gear, |ui| {
+            setting(ui, tr("Cách nhau", "Every"), "", |ui| {
+                let choices = [15, 30, 60, 120, 360, 720, 1_440];
+                let known = choices.contains(&m.gear_every);
+                let own = (!known).then_some(m.gear_every);
+                let items = choices.into_iter().chain(own);
+                let name = |n: u32| crate::i18n::how_long(i64::from(n) * 60);
+                let items: Vec<_> = items.map(|n| (n, name(n))).collect();
+                if let Some(n) = theme::select(ui, "gear-every", 110.0, m.gear_every, &items) {
+                    m.gear_every = n;
+                }
+            });
+        });
+        theme::field_label(ui, tr("Báo cho tôi khi", "Tell me about"));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for kind in Notice::ALL.into_iter().filter(|k| k.is_of_switches()) {
+            notice_line(ui, kind, &mut m.kinds);
+        }
+    });
 }
 
 /// Minutes of a day that can be typed.

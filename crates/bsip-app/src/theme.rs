@@ -46,6 +46,11 @@ const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
+/// The colours on paper.
+pub fn paper() -> Pal {
+    LIGHT
+}
+
 const LIGHT: Pal = Pal {
     dark: false,
     canvas: hex(0xF4F6FF),
@@ -117,7 +122,11 @@ pub enum Tone {
 impl Tone {
     /// Background and text.
     pub fn colors(self) -> (Color32, Color32) {
-        let p = pal();
+        self.colors_of(&pal())
+    }
+
+    /// The same for other colours than those of the window.
+    pub fn colors_of(self, p: &Pal) -> (Color32, Color32) {
         match (self, p.dark) {
             (Tone::Good, false) => (hex(0xDCF7E9), hex(0x0B7A47)),
             (Tone::Good, true) => (hex(0x123A2A), hex(0x5FE0A0)),
@@ -142,6 +151,7 @@ pub enum Tile {
     Teal,
     Green,
     Orange,
+    Lime,
 }
 
 impl Tile {
@@ -155,6 +165,7 @@ impl Tile {
             Tile::Teal => ((0xDDF7F1, 0x0F9488), (0x13343B, 0x3FB5AA)),
             Tile::Green => ((0xDFF6E6, 0x15803D), (0x17362B, 0x4DBB74)),
             Tile::Orange => ((0xFFEBDD, 0xEA6A0C), (0x43291C, 0xF08A3C)),
+            Tile::Lime => ((0xEBF7CE, 0x5F8A0B), (0x2F3A17, 0x9BC53D)),
         };
         let (bg, fg) = if pal().dark { dark } else { light };
         (hex(bg), hex(fg))
@@ -700,6 +711,16 @@ fn select_box(id: &str, width: f32, shown: &str) -> egui::ComboBox {
 /// A long list that opens, with lines like those of a menu. It uses the room below, or above when
 /// that is too small, and scrolls when both are.
 pub fn select_menu(ui: &mut Ui, id: &str, width: f32, shown: &str, add: impl FnOnce(&mut Ui)) {
+    menu_box(ui, select_box(id, width, shown), width, add);
+}
+
+/// The same, but it stays open after a click inside, for a search field and several choices.
+pub fn stay_menu(ui: &mut Ui, id: &str, width: f32, shown: &str, add: impl FnOnce(&mut Ui)) {
+    let stay = egui::PopupCloseBehavior::CloseOnClickOutside;
+    menu_box(ui, select_box(id, width, shown).close_behavior(stay), width, add);
+}
+
+fn menu_box(ui: &mut Ui, list: egui::ComboBox, width: f32, add: impl FnOnce(&mut Ui)) {
     let top = ui.next_widget_position().y;
     let screen = ui.ctx().screen_rect();
     // The list has an edge of 9 points on each side. egui opens it upwards unless one more line
@@ -711,7 +732,7 @@ pub fn select_menu(ui: &mut Ui, id: &str, width: f32, shown: &str, add: impl FnO
     // first entry and the line below it take 55.
     let lines = ((room.max(200.0) - 55.0) / 36.0 - 0.5).floor() + 0.5;
     let room = 55.0 + lines * 36.0;
-    select_box(id, width, shown).height(room).show_ui(ui, |ui| {
+    list.height(room).show_ui(ui, |ui| {
         ui.set_width(width - 18.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
@@ -820,8 +841,8 @@ pub fn nav_item(
 
 /// The width of a column: at least this, plus a share of what is left.
 #[derive(Clone, Copy)]
-pub struct Column {
-    pub title: &'static str,
+pub struct Column<'a> {
+    pub title: &'a str,
     pub min: f32,
     pub share: f32,
 }

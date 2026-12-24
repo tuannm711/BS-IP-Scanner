@@ -5,6 +5,7 @@ pub mod changes;
 pub mod compare;
 pub mod devices;
 pub mod dialogs;
+pub mod infra;
 pub mod menu;
 pub mod monitor;
 pub mod profiles;

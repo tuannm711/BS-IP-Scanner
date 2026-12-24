@@ -3,6 +3,7 @@
 use crate::i18n::{clock, from_to, how_long, moment, tr};
 use crate::trf;
 use bsip_core::monitor::incident::{Incident, Others, What};
+use bsip_core::monitor::notice::Kind;
 use bsip_core::monitor::Goal;
 
 /// So many names are said; the others are counted.
@@ -177,6 +178,16 @@ pub struct Who {
     pub far: Option<String>,
 }
 
+/// A port in a notice about switches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spot {
+    /// The switch, or the device that is at another port now.
+    pub who: Who,
+    pub port: String,
+    /// What the finding says; only numbers of it may leave this computer.
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fact {
     Lost { who: Vec<Who>, since: i64 },
@@ -192,6 +203,8 @@ pub enum Fact {
     FixedIpTaken(Vec<Who>),
     WrongVlan(Vec<Who>),
     Slow { who: Vec<Who>, since: i64 },
+    /// The switches told something new.
+    Switches(Kind, Vec<Spot>),
     /// What was kept back in the quiet hours, one sentence each.
     Quiet { night: bool, near: Vec<String>, far: Vec<String> },
 }
@@ -204,6 +217,8 @@ impl Fact {
             Fact::GatewayMac | Fact::InternetLost { .. } => "lost",
             Fact::Back { .. } | Fact::GatewayBack { .. } | Fact::InternetBack { .. } => "back",
             Fact::New(_) | Fact::FixedIpTaken(_) | Fact::WrongVlan(_) => "new",
+            Fact::Switches(Kind::LineDown | Kind::NewSwitch, _) => "lost",
+            Fact::Switches(..) => "new",
             Fact::Slow { .. } => "slow",
             Fact::Quiet { .. } => "summary",
         }
@@ -304,6 +319,7 @@ impl Fact {
                 capital(trf!("{} phản hồi chậm", "{} answers slowly", list(who)), who),
                 trf!("Từ {}.", "Since {}.", moment(*since, now)),
             ),
+            Fact::Switches(kind, spots) => about_switches(*kind, spots, far),
             Fact::Quiet { night, near, far: other } => {
                 let lines = if far { other } else { near };
                 let title = match (night, lines.len()) {
@@ -332,6 +348,90 @@ impl Fact {
     pub fn line(&self, far: bool, now: i64) -> String {
         let (title, text) = self.text(far, now);
         format!("{title}: {text}")
+    }
+}
+
+/// Title and text of what the switches told.
+fn about_switches(kind: Kind, spots: &[Spot], far: bool) -> (String, String) {
+    let place = |s: &Spot| {
+        let gear = who_list(std::slice::from_ref(&s.who), far);
+        trf!("cổng {} của {}", "port {} of {}", s.port, gear)
+    };
+    let places = || {
+        let mut names: Vec<String> = spots.iter().take(NAMES).map(place).collect();
+        if spots.len() > NAMES {
+            names.push(trf!("{} chỗ khác", "{} other places", spots.len() - NAMES));
+        }
+        let text = names.join(", ");
+        // The sentence begins with our own word.
+        let mut letters = text.chars();
+        let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        format!("{first}{}.", letters.as_str())
+    };
+    let count = spots.len();
+    if let [s] = spots {
+        let number = || crate::i18n::grouped(s.detail.parse().unwrap_or(0));
+        return match kind {
+            Kind::LineDown => (
+                trf!("Đứt đường nối ở {}", "A line is down at {}", place(s)),
+                tr("Cổng này không còn tín hiệu.", "This port has no signal any more.").into(),
+            ),
+            Kind::NewSwitch => (
+                trf!("Có switch lạ sau {}", "An unknown switch behind {}", place(s)),
+                trf!(
+                    "{} thiết bị cùng ở sau cổng này.",
+                    "{} devices are behind this port.",
+                    number()
+                ),
+            ),
+            Kind::VlanChanged => {
+                let (removed, added) = s.detail.split_once('\t').unwrap_or((&s.detail, ""));
+                let text = match (removed, added) {
+                    (gone, "") => trf!("Bỏ VLAN {}.", "Taken away: VLAN {}.", gone),
+                    ("", new) => trf!("Thêm VLAN {}.", "Added: VLAN {}.", new),
+                    (gone, new) => trf!(
+                        "Bỏ VLAN {}, thêm VLAN {}.",
+                        "Taken away: VLAN {}. Added: VLAN {}.",
+                        gone,
+                        new
+                    ),
+                };
+                (trf!("VLAN thay đổi ở {}", "Other VLANs at {}", place(s)), text)
+            }
+            Kind::PortErrors => (
+                trf!("Nhiều gói hỏng ở {}", "Damaged packets at {}", place(s)),
+                trf!(
+                    "{} gói trong 24 giờ. Thường do dây hoặc đầu bấm.",
+                    "{} packets in 24 hours. Usually the cable or its plug.",
+                    number()
+                ),
+            ),
+            _ => {
+                let name = who_list(std::slice::from_ref(&s.who), far);
+                let title = trf!("{} đổi chỗ cắm", "{} is at another port", name);
+                let gear = s.detail.rsplit('\t').next().filter(|g| !far && !g.is_empty());
+                let text = match gear {
+                    Some(gear) => {
+                        trf!("Giờ ở cổng {} của {}.", "Now at port {} of {}.", s.port, gear)
+                    }
+                    None => trf!("Giờ ở cổng {}.", "Now at port {}.", s.port),
+                };
+                (title, text)
+            }
+        };
+    }
+    match kind {
+        Kind::LineDown => (trf!("{} đường nối bị đứt", "{} lines are down", count), places()),
+        Kind::NewSwitch => (trf!("Có {} switch lạ", "{} unknown switches", count), places()),
+        Kind::VlanChanged => (trf!("{} cổng đổi VLAN", "{} ports: other VLANs", count), places()),
+        Kind::PortErrors => {
+            (trf!("{} cổng có nhiều gói hỏng", "{} ports: damaged packets", count), places())
+        }
+        _ => {
+            let who: Vec<Who> = spots.iter().map(|s| s.who.clone()).collect();
+            let title = trf!("{} thiết bị đổi chỗ cắm", "{} devices at other ports", count);
+            (title, format!("{}.", who_list(&who, far)))
+        }
     }
 }
 
@@ -367,7 +467,7 @@ pub fn tells_address(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::i18n::set_english;
-    use bsip_core::monitor::incident::{incidents, Kind, Outage};
+    use bsip_core::monitor::incident::{incidents, Kind as Lasting, Outage};
 
     fn who(near: &str, far: Option<&str>) -> Who {
         Who { near: Some(near.into()), far: far.map(str::to_string) }
@@ -377,7 +477,23 @@ mod tests {
     fn all_facts() -> Vec<Fact> {
         let who = vec![who("192.168.1.15", None), Who::default(), who("NAS", Some("NAS"))];
         let (since, until) = (1_000, 5_000);
-        vec![
+        let spot = |n: usize| Spot {
+            who: who[n].clone(),
+            port: "23".into(),
+            detail: "192.168.1.4\tgi4\t192.168.1.3".into(),
+        };
+        let spots: Vec<Spot> = (0..6).map(|n| spot(n % 3)).collect();
+        let of_switches = Kind::ALL.into_iter().filter(|k| k.is_of_switches());
+        let one = |s: &Spot, kind| match kind {
+            Kind::Moved => s.clone(),
+            _ => Spot { detail: "20\t30".into(), ..s.clone() },
+        };
+        let mut all: Vec<Fact> = of_switches
+            .flat_map(|k| {
+                [Fact::Switches(k, vec![one(&spots[0], k)]), Fact::Switches(k, spots.clone())]
+            })
+            .collect();
+        all.extend(vec![
             Fact::Lost { who: who.clone(), since },
             Fact::Lost { who: who[..1].to_vec(), since },
             Fact::Back { who: who.clone(), since, until },
@@ -394,7 +510,8 @@ mod tests {
             Fact::WrongVlan(who.clone()),
             Fact::Slow { who, since },
             Fact::Quiet { night: true, near: vec!["192.168.1.15".into()], far: vec!["x".into()] },
-        ]
+        ]);
+        all
     }
 
     #[test]
@@ -450,13 +567,37 @@ mod tests {
     }
 
     #[test]
+    fn switches_tell_where() {
+        set_english(false);
+        let spot = |name: &str, port: &str, detail: &str| Spot {
+            who: who(name, Some(name)),
+            port: port.into(),
+            detail: detail.into(),
+        };
+        let near = |kind, spots| Fact::Switches(kind, spots).near("Kho", 0);
+        let errors = near(Kind::PortErrors, vec![spot("SW-TANG-1", "12", "1284")]);
+        assert_eq!(errors.0, "Nhiều gói hỏng ở cổng 12 của SW-TANG-1");
+        assert_eq!(errors.1, "Kho. 1.284 gói trong 24 giờ. Thường do dây hoặc đầu bấm.");
+        let moved = spot("PC-KETOAN-02", "5", "SW-TANG-1\tgi14\tSW-TANG-1");
+        let (title, text) = near(Kind::Moved, vec![moved]);
+        assert_eq!(title, "PC-KETOAN-02 đổi chỗ cắm");
+        assert_eq!(text, "Kho. Giờ ở cổng 5 của SW-TANG-1.");
+        let two = vec![spot("SW-A", "1", ""), spot("SW-B", "2", "")];
+        let (title, text) = near(Kind::LineDown, two);
+        assert_eq!(title, "2 đường nối bị đứt");
+        assert_eq!(text, "Kho. Cổng 1 của SW-A, cổng 2 của SW-B.");
+        let vlans = near(Kind::VlanChanged, vec![spot("SW-A", "24", "20\t")]);
+        assert_eq!(vlans.1, "Kho. Bỏ VLAN 20.");
+    }
+
+    #[test]
     fn incidents_say_what_is_likely() {
         set_english(false);
         let lost = |id, goal, start, end| Outage {
             id,
             watch: id,
             goal,
-            kind: Kind::Lost,
+            kind: Lasting::Lost,
             start,
             end,
             found: start + 120,
