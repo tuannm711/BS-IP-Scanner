@@ -130,6 +130,15 @@
 - **Lesson:** look at a list that scrolls in the smallest and in the normal window, and ask how the user
   sees that it goes on.
 
+## L-19: `cargo metadata` downloads for every platform
+
+- **Problem:** the owner had allowed 14 packages. `cargo metadata`, run to resolve them, fetched 207: also
+  everything that Linux, macOS and Android builds would need.
+- **Fix:** the 193 others were removed from the cargo cache; none had been compiled. `argon2` is used
+  without `alloc`, because that would need two more packages.
+- **Lesson:** resolve with `cargo update --workspace`, compare `Cargo.lock` with what was allowed, then
+  `cargo fetch --target x86_64-pc-windows-gnu`. Afterwards work with `--offline` again.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

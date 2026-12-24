@@ -372,8 +372,8 @@ scan, detection of two devices on one IP at the same moment, installer, command 
 
 ## 16. Customer profiles (phase 1b): requirements
 
-Not part of phase 1. This records what the owner asked for on 2026-12-24 and the first decisions; the
-phase gets its own specification and screens before any code.
+Not part of phase 1. This records what the owner asked for on 2026-12-24 and the first decisions. The
+specification is `2026-12-24-customer-profiles-design.md`; where the two differ, that one counts.
 
 **Problem.** The owner installs networks for different customers. Afterwards the customers do not
 remember addresses, accounts and settings, and ask the installer. A profile keeps them ready.
