@@ -69,6 +69,20 @@
   discard first.
 - **Lesson:** for every change of site ask what is still in memory from the last one.
 
+## L-11: `cargo test` does not build the program
+
+- **Problem:** pictures of the app showed the old version after a change, because `cargo test` and
+  `cargo clippy` leave `target/debug/BSIPScanner.exe` as it was.
+- **Fix:** `cargo build -p bsip-app` before every picture.
+- **Lesson:** when a change is not visible, first ask whether the running program is the new one.
+
+## L-12: two numbers with one name
+
+- **Problem:** the line after a scan said "0 findings" next to a badge with 4: one counted new findings,
+  the other open ones.
+- **Fix:** both show the open ones.
+- **Lesson:** when a number appears twice on the screen, take it from one place.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

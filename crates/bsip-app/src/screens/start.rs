@@ -6,7 +6,7 @@ use crate::network::Connection;
 use crate::theme::{self, pal, Kind, Tone};
 use crate::{icons, trf};
 use bsip_core::site::{Range, Site};
-use bsip_core::target::{is_internal, parse_targets, MAX_ADDRESSES};
+use bsip_core::target::{parse_targets, MAX_ADDRESSES};
 use eframe::egui::{pos2, vec2, CornerRadius, Frame, Margin, Rect, Sense, Ui};
 
 #[derive(Default)]
@@ -16,6 +16,8 @@ pub struct StartUi {
     /// The range is typed instead of taken from the network.
     pub by_hand: bool,
     filled: bool,
+    /// The next site that is saved is the new one.
+    pub creating: bool,
 }
 
 impl StartUi {
@@ -108,18 +110,11 @@ impl App {
 
         let row = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 62.0), inner.max);
         let problem = match &targets {
-            Err(_) if self.start_ui.range.trim().is_empty() => None,
-            Err(e) => Some(super::scan::explain(e)),
-            Ok(list) => list.iter().find(|ip| !is_internal(**ip)).map(|ip| {
-                trf!(
-                    "{} là địa chỉ ngoài internet. Phần mềm chỉ quét mạng nội bộ.",
-                    "{} is on the internet. Only internal networks are scanned.",
-                    ip
-                )
-            }),
+            Err(e) if !self.start_ui.range.trim().is_empty() => Some(super::scan::explain(e)),
+            _ => None,
         };
         let name = self.start_ui.name.trim().to_string();
-        let ready = !name.is_empty() && targets.is_ok() && problem.is_none();
+        let ready = !name.is_empty() && targets.is_ok() && !self.start_ui.creating;
         theme::at(ui, row, |ui| {
             ui.horizontal(|ui| {
                 if !self.sites.is_empty() {
@@ -145,6 +140,7 @@ impl App {
                 if create.clicked() {
                     let include = self.start_ui.range.trim().to_string();
                     let gateway = connection.as_ref().and_then(|c| c.adapter.gateway);
+                    self.start_ui.creating = true;
                     self.worker.save_site(Site {
                         name,
                         gateway_ip: gateway,

@@ -1,7 +1,7 @@
 //! The Changes screen: what looked unusual after a scan.
 
-use super::line;
-use crate::app::{App, Screen};
+use super::{empty, line};
+use crate::app::{App, Dialog, Then};
 use crate::i18n::{now, tr, when};
 use crate::icons::Icon;
 use crate::theme::{self, pal, Kind as Look, Tone};
@@ -10,7 +10,7 @@ use bsip_core::device::Device;
 use bsip_core::findings::{Finding, Kind, Severity};
 use bsip_core::oui;
 use bsip_core::site::Site;
-use eframe::egui::{pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke, Ui};
+use eframe::egui::{pos2, vec2, CornerRadius, Rect, Sense, Stroke, Ui};
 
 const ROW_H: f32 = 70.0;
 
@@ -118,8 +118,8 @@ pub fn describe(f: &Finding, devices: &[Device], site: Option<&Site>) -> (String
 }
 
 enum Action {
-    Show(Finding),
-    Done(i64),
+    Show(i64),
+    Done(i64, String),
 }
 
 impl App {
@@ -139,8 +139,37 @@ impl App {
         let mut action = None;
         theme::page(ui, rest, "changes", |ui| {
             let open = self.data.open.len();
+            if open == 0 && self.data.site == self.settings.site {
+                let scanned = self.numbers.get(&self.data.site).is_some_and(|n| n.scans > 0);
+                let texts = match scanned {
+                    true => (
+                        tr("Không có gì cần xem", "Nothing to look at"),
+                        tr(
+                            "Lần quét gần nhất không thấy thiết bị lạ hay thay đổi bất thường.",
+                            "The last scan saw no new devices and nothing unusual.",
+                        ),
+                    ),
+                    false => (
+                        tr("Chưa quét lần nào", "Not scanned yet"),
+                        tr(
+                            "Sau mỗi lần quét, thiết bị lạ và thay đổi bất thường hiện ở đây.",
+                            "After each scan, new devices and unusual changes appear here.",
+                        ),
+                    ),
+                };
+                let (icon, colors) = match scanned {
+                    true => (icons::CHECK, Tone::Good.colors()),
+                    false => (icons::SCAN, (p.accent_soft, p.accent)),
+                };
+                let size = vec2(ui.available_width(), 172.0);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                theme::card_at(ui.painter(), rect);
+                empty(ui, rect, Some((icon, colors)), texts, None);
+            }
             let title = tr("Đang chờ bạn xem", "Waiting for you");
-            section(ui, title, open, |ui, i| self.open_row(ui, i, &mut action));
+            if open > 0 {
+                section(ui, title, open, |ui, i| self.open_row(ui, i, &mut action));
+            }
             ui.add_space(12.0);
             let handled = self.data.handled.len();
             if handled > 0 {
@@ -149,14 +178,9 @@ impl App {
             }
         });
         match action {
-            Some(Action::Show(f)) => {
-                self.devices_ui.selected = Some(f.device);
-                self.devices_ui.filter = Default::default();
-                self.devices_ui.search.clear();
-                self.go(Screen::Devices);
-            }
-            Some(Action::Done(id)) => {
-                self.worker.handle_finding(self.settings.site, id, String::new());
+            Some(Action::Show(device)) => self.attempt(Then::Show(device)),
+            Some(Action::Done(finding, title)) => {
+                self.dialog = Some(Dialog::Handle { finding, title, note: String::new() });
             }
             None => {}
         }
@@ -165,16 +189,17 @@ impl App {
     fn open_row(&self, ui: &mut Ui, i: usize, action: &mut Option<Action>) {
         let f = &self.data.open[i];
         let texts = describe(&f.finding, &self.data.devices, self.site());
+        let title = texts.0.clone();
         let time = when(f.created, now());
         let rect = finding_row(ui, &f.finding, texts, &time, 236.0);
         theme::at_right(ui, rect, |ui| {
             let done = theme::button(Look::Soft, tr("Đã xử lý", "Handled")).icon(icons::CHECK);
             if ui.add(done).clicked() {
-                *action = Some(Action::Done(f.id));
+                *action = Some(Action::Done(f.id, title));
             }
             let show = theme::button(Look::Secondary, tr("Xem thiết bị", "Show device"));
             if ui.add(show).clicked() {
-                *action = Some(Action::Show(f.finding.clone()));
+                *action = Some(Action::Show(f.finding.device));
             }
         });
     }
@@ -197,7 +222,7 @@ impl App {
 /// A card with a heading, and `rows` rows below it.
 fn section(ui: &mut Ui, title: &str, rows: usize, mut add: impl FnMut(&mut Ui, usize)) {
     let p = pal();
-    let height = 42.0 + ROW_H * rows.max(1) as f32 + 2.0;
+    let height = 42.0 + ROW_H * rows as f32 + 2.0;
     let size = vec2(ui.available_width(), height);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut inner = theme::card_at(ui.painter(), rect);
@@ -209,11 +234,6 @@ fn section(ui: &mut Ui, title: &str, rows: usize, mut add: impl FnMut(&mut Ui, u
     let painted = theme::text(ui.painter(), at, 400.0, title, theme::semi(14.0), p.text);
     let at = pos2(painted.right() + 8.0, at.y);
     theme::text(ui.painter(), at, 60.0, &rows.to_string(), theme::mono(12.0), p.text3);
-    if rows == 0 {
-        let text = tr("Không có gì cần xem.", "Nothing to look at.");
-        let font = theme::regular(13.0);
-        ui.painter().text(inner.center(), Align2::CENTER_CENTER, text, font, p.text2);
-    }
     for i in 0..rows {
         let row = line(&mut inner, ROW_H, 0.0);
         if ui.is_rect_visible(row) {

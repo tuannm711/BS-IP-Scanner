@@ -4,6 +4,7 @@
 
 use crate::app::{App, Screen};
 use crate::settings::Theme;
+use crate::worker::End;
 use eframe::egui::{self, Event, PointerButton, ViewportCommand};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -53,21 +54,35 @@ impl App {
             "name" => self.start_ui.name = value.into(),
             "search" => self.scan_ui.search = value.into(),
             "pick" => {
-                self.scan_ui.selected = value.parse().ok();
+                value.parse().into_iter().for_each(|ip| self.scan_ui.choose(ip));
                 let row = self.rows.iter().find(|r| Some(r.ip) == self.scan_ui.selected);
                 self.devices_ui.selected = row.and_then(|r| r.device);
             }
             "run" | "running" => self.scan_clicked(),
+            "targets" => self.scan_ui.targets = value.replace('+', ", "),
+            "close" => self.attempt(crate::app::Then::Close),
+            "lost" | "stopped" | "full" => {
+                let end = if name == "lost" { End::NetworkLost } else { End::Stopped };
+                if let Some(ended) = &mut self.ended {
+                    ended.end = end;
+                    if name == "full" {
+                        ended.saved = Err("database or disk is full".into());
+                    }
+                }
+            }
             "size" => {
                 let size = value.split_once('x').and_then(|(w, h)| {
                     Some(egui::vec2(w.parse().ok()?, h.parse().ok()?))
                 });
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.unwrap_or_default()));
             }
-            "click" => {
+            "click" | "menu" => {
                 let (x, y) = value.split_once(':').unwrap_or(("0", "0"));
                 let pos = egui::pos2(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
-                let button = PointerButton::Primary;
+                let button = match name {
+                    "menu" => PointerButton::Secondary,
+                    _ => PointerButton::Primary,
+                };
                 let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers };
                 let moved = Event::PointerMoved(pos);
                 return vec![vec![moved], vec![press(true)], vec![press(false)], vec![]];
@@ -108,6 +123,7 @@ impl App {
         // `running` is a picture in the middle of the scan, the others wait for its end.
         let busy = match step.as_str() {
             "running" => self.running.as_ref().is_none_or(|r| r.started.elapsed().as_secs() < 2),
+            "close" => false,
             _ => self.running.is_some() || self.wanted.is_some(),
         };
         let ready = plan.frames > 20 && plan.input.is_empty();

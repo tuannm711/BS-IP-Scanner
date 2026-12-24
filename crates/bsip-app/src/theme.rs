@@ -398,13 +398,19 @@ impl Button<'_> {
         self.width = Some(width);
         self
     }
+
+    /// The width with everything readable.
+    pub fn natural_width(&self, ui: &Ui) -> f32 {
+        let icon_w = if self.icon.is_some() { 22.0 } else { 0.0 };
+        width_of(ui, self.label, semi(13.5)).ceil() + icon_w + 24.0
+    }
 }
 
 impl egui::Widget for Button<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let p = pal();
         let icon_w = if self.icon.is_some() { 22.0 } else { 0.0 };
-        let natural = width_of(ui, self.label, semi(13.5)).ceil() + icon_w + 24.0;
+        let natural = self.natural_width(ui);
         let size = vec2(self.width.unwrap_or(natural), CONTROL_H);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let enabled = ui.is_enabled();
@@ -555,6 +561,19 @@ pub fn check_at(ui: &mut Ui, rect: Rect, id: egui::Id, value: &mut bool) -> Resp
     response
 }
 
+/// A box to tick with its text; both can be clicked.
+pub fn check(ui: &mut Ui, value: &mut bool, label: &str) {
+    let size = vec2(width_of(ui, label, regular(13.5)) + 26.0, 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let square = Rect::from_min_size(rect.min, vec2(16.0, 24.0));
+    check_at(ui, square, response.id.with("tick"), value);
+    if ui.interact(rect.with_min_x(square.right()), response.id, Sense::click()).clicked() {
+        *value = !*value;
+    }
+    let at = rect.left_center() + vec2(26.0, 0.0);
+    text(ui.painter(), at, size.x, label, regular(13.5), pal().text);
+}
+
 pub fn toggle(ui: &mut Ui, value: &mut bool) -> Response {
     let p = pal();
     let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
@@ -573,14 +592,16 @@ pub fn toggle(ui: &mut Ui, value: &mut bool) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A list that opens. Returns what the user picks, also when it is the value it has.
 pub fn select<T: PartialEq + Copy>(
     ui: &mut Ui,
     id: &str,
     width: f32,
-    value: &mut T,
+    value: T,
     items: &[(T, String)],
-) {
-    let shown = items.iter().find(|(v, _)| v == value).map_or("", |(_, label)| label.as_str());
+) -> Option<T> {
+    let mut picked = None;
+    let shown = items.iter().find(|(v, _)| *v == value).map_or("", |(_, label)| label.as_str());
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .selected_text(shown)
@@ -589,9 +610,75 @@ pub fn select<T: PartialEq + Copy>(
         })
         .show_ui(ui, |ui| {
             for (item, label) in items {
-                ui.selectable_value(value, *item, label);
+                if ui.selectable_label(value == *item, label).clicked() {
+                    picked = Some(*item);
+                }
             }
         });
+    picked
+}
+
+/// A line of a menu, with an optional second line below its name.
+pub struct MenuItem<'a> {
+    pub icon: Icon,
+    pub label: &'a str,
+    pub below: &'a str,
+    /// The second line is an address.
+    pub code: bool,
+    pub on: bool,
+    /// Text at the right end.
+    pub end: &'a str,
+}
+
+impl<'a> MenuItem<'a> {
+    pub fn new(icon: Icon, label: &'a str, below: &'a str) -> Self {
+        Self { icon, label, below, code: false, on: false, end: "" }
+    }
+}
+
+impl egui::Widget for MenuItem<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let p = pal();
+        let height = if self.below.is_empty() { 36.0 } else { 46.0 };
+        let size = vec2(ui.available_width(), height);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let enabled = ui.is_enabled();
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, self.label));
+        let fill = match self.on {
+            true => p.accent_soft,
+            false if response.hovered() && enabled => p.hover,
+            false => Color32::TRANSPARENT,
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(8), fill);
+        let color = if self.on { p.accent } else { p.text2 };
+        icon(painter, self.icon, rect.left_center() + vec2(18.0, 0.0), 16.0, color);
+        let end_w = match self.end {
+            "" => 0.0,
+            end => {
+                let w = width_of(ui, end, semi(12.0));
+                let at = rect.right_center() - vec2(w + 10.0, 0.0);
+                text(painter, at, w + 1.0, end, semi(12.0), Tone::Good.colors().1);
+                w + 12.0
+            }
+        };
+        let room = rect.width() - 46.0 - end_w;
+        let at = rect.left_center() + vec2(36.0, 0.0);
+        if self.below.is_empty() {
+            text(painter, at, room, self.label, semi(13.0), p.text);
+        } else {
+            let font = if self.code { mono(11.5) } else { regular(12.0) };
+            text(painter, at - vec2(0.0, 9.0), room, self.label, semi(13.0), p.text);
+            text(painter, at + vec2(0.0, 9.0), room, self.below, font, p.text2);
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+}
+
+pub fn menu_line(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+    let line = Stroke::new(1.0_f32, pal().border_soft);
+    ui.painter().hline(rect.x_range(), rect.center().y, line);
 }
 
 pub fn nav_item(
@@ -640,9 +727,14 @@ pub struct Column {
 }
 
 pub const ROW_H: f32 = 40.0;
-const HEAD_H: f32 = 36.0;
+pub const HEAD_H: f32 = 36.0;
 pub const TABLE_FOOT: f32 = 8.0;
 const CELL_GAP: f32 = 12.0;
+
+/// The place of a box to tick in the head of a table whose first column has such boxes.
+pub fn head_tick(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.min + vec2(23.0, HEAD_H / 2.0), vec2(26.0, 28.0))
+}
 
 /// Left edge and width of every column.
 fn cells(left: f32, width: f32, columns: &[Column]) -> Vec<(f32, f32)> {
@@ -693,14 +785,15 @@ impl RowUi<'_> {
 
 /// A table that fills `rect` and paints only the rows that can be seen. Returns the clicked row.
 /// Leave [`TABLE_FOOT`] free below it, so that the rows do not cover the round corners of the card.
-pub fn table(
+pub fn table<K: std::hash::Hash>(
     ui: &mut Ui,
     rect: Rect,
-    id: &str,
-    columns: &[Column],
-    rows: usize,
+    (id, columns, rows): (&str, &[Column], usize),
+    // What a row stands for. Its menu stays with it when rows are added above.
+    key: impl Fn(usize) -> K,
     selected: impl Fn(usize) -> bool,
     mut paint: impl FnMut(&mut RowUi, usize),
+    mut menu: impl FnMut(&mut Ui, usize),
 ) -> Option<usize> {
     let p = pal();
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
@@ -720,7 +813,8 @@ pub fn table(
         area.show_rows(ui, ROW_H, rows, |ui, range| {
             for i in range {
                 let size = vec2(ui.available_width(), ROW_H);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let response = ui.interact(rect, egui::Id::new((id, key(i))), Sense::click());
                 let fill = match selected(i) {
                     true => p.accent_soft,
                     false if response.hovered() => p.subtle,
@@ -733,6 +827,11 @@ pub fn table(
                 if response.clicked() {
                     clicked = Some(i);
                 }
+                response.context_menu(|ui| {
+                    ui.set_width(270.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    menu(ui, i);
+                });
             }
         });
     });

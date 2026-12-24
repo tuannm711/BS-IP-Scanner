@@ -7,10 +7,11 @@ use crate::screens::{devices, dialogs, scan, sites, start};
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
 use crate::worker::{End, Live, Msg, SiteData, Worker};
-use crate::{icons, titlebar, trf, NAME};
+use crate::{icons, titlebar, trf, DATA_FILE, NAME};
 use bsip_core::scan::{Host, Phase, ScanOptions, StopFlag};
-use bsip_core::site::{Presence, Site};
-use bsip_core::store::{SiteNumbers, StoreError};
+use bsip_core::site::{Presence, Range, Site, Vlan};
+use bsip_core::target::is_internal;
+use bsip_core::store::{SiteNumbers, StoreError, Summary};
 use eframe::egui::{
     self, pos2, vec2, Align2, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Ui,
 };
@@ -43,7 +44,16 @@ pub struct Running {
     pub hosts: BTreeMap<Ipv4Addr, Host>,
 }
 
+/// How the last scan of the open site ended.
+pub struct Ended {
+    pub end: End,
+    pub seconds: f32,
+    pub time: i64,
+    pub saved: Result<Summary, String>,
+}
+
 /// A scan that waits until we know which network this is.
+#[derive(Clone)]
 pub struct Wanted {
     pub site: i64,
     pub options: ScanOptions,
@@ -51,6 +61,29 @@ pub struct Wanted {
 
 pub enum Dialog {
     WrongSite { wanted: Wanted, now: Connection, other: Option<i64> },
+    /// The own list of ports.
+    Ports { text: String },
+    /// The scan has addresses on the internet.
+    Public { wanted: Wanted, allowed: bool },
+    /// A range or a VLAN of the site that is edited; without an index it is a new one.
+    Range { index: Option<usize>, range: Range },
+    Vlan { index: Option<usize>, number: String, vlan: Vlan },
+    DeleteSite { site: i64, typed: String },
+    Handle { finding: i64, title: String, note: String },
+    Unsaved { then: Then },
+    Closing { stopping: bool },
+}
+
+/// What the user wants to do next. It waits while something is not saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    Go(Screen),
+    Site(i64),
+    /// Choose another device on the Devices screen.
+    Device(Option<i64>),
+    /// Go to the Devices screen and choose this one.
+    Show(i64),
+    Close,
 }
 
 struct Toast {
@@ -72,7 +105,9 @@ pub struct App {
     pub connections: Option<Vec<Connection>>,
     pub screen: Screen,
     pub running: Option<Running>,
+    pub ended: Option<Ended>,
     pub wanted: Option<Wanted>,
+    pub close_now: bool,
     pub rows: Vec<Row>,
     rows_old: bool,
     pub dialog: Option<Dialog>,
@@ -103,22 +138,22 @@ impl App {
         folder: PathBuf,
         network: Arc<dyn Network>,
     ) -> Result<Self, String> {
-        let path = folder.join("bs-ip-scanner.db");
         let wake = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        let started = Worker::start(path.clone(), network, wake);
+        let started = Worker::start(folder.join(DATA_FILE), network, wake);
         let (worker, messages, opened) = started.map_err(|e| match e {
             StoreError::NewerFile => trf!(
-                "Tệp dữ liệu do phiên bản mới hơn tạo ra. Hãy cập nhật phần mềm.\n\n{}",
-                "The data was written by a newer version. Please update the app.\n\n{}",
-                path.display()
+                "Tệp này do phiên bản mới hơn của {} tạo ra. Hãy cập nhật phần mềm. Tệp chưa bị \
+                 thay đổi.",
+                "This file was written by a newer version of {}. Please update the app. The file \
+                 was not changed.",
+                NAME
             ),
             e => trf!(
-                "Không mở được tệp dữ liệu.\n\n{}\n{}",
-                "The data file cannot be opened.\n\n{}\n{}",
-                path.display(),
+                "Tệp có thể bị hỏng, hoặc phần mềm không có quyền ghi vào thư mục. Chi tiết: {}",
+                "The file may be damaged, or the app may not write into the folder. Details: {}",
                 e
             ),
         })?;
@@ -135,7 +170,9 @@ impl App {
             connections: None,
             screen: Screen::Scan,
             running: None,
+            ended: None,
             wanted: None,
+            close_now: false,
             rows: vec![],
             rows_old: false,
             dialog: None,
@@ -164,6 +201,7 @@ impl App {
     pub fn open_site(&mut self, id: i64) {
         self.settings.site = id;
         self.data = SiteData::default();
+        self.ended = None;
         self.scan_ui = Default::default();
         self.devices_ui = Default::default();
         self.sites_ui = Default::default();
@@ -181,10 +219,22 @@ impl App {
         self.running.as_ref().is_some_and(|r| r.site == self.settings.site)
     }
 
+    /// Scans these addresses of the open site, after the questions that they raise.
+    pub fn scan(&mut self, targets: Vec<Ipv4Addr>) {
+        let public = targets.iter().any(|ip| !is_internal(*ip));
+        let options = self.settings.scan_options(targets);
+        let wanted = Wanted { site: self.settings.site, options };
+        if public {
+            self.dialog = Some(Dialog::Public { wanted, allowed: false });
+        } else {
+            self.request_scan(wanted);
+        }
+    }
+
     /// Asks which network this is, and scans when it is the right one.
-    pub fn request_scan(&mut self, options: ScanOptions) {
+    pub fn request_scan(&mut self, wanted: Wanted) {
         if self.running.is_none() && self.wanted.is_none() {
-            self.wanted = Some(Wanted { site: self.settings.site, options });
+            self.wanted = Some(wanted);
             self.worker.read_connections();
         }
     }
@@ -200,6 +250,7 @@ impl App {
             total,
             hosts: BTreeMap::new(),
         });
+        self.ended = None;
         self.rows_old = true;
     }
 
@@ -208,6 +259,18 @@ impl App {
             match msg {
                 Msg::Sites(sites, numbers) => (self.sites, self.numbers) = (sites, numbers),
                 Msg::SiteSaved(id) => self.site_saved(id),
+                Msg::SiteDeleted(id) => self.site_deleted(id),
+                Msg::Woken(Ok(())) => {
+                    let text = tr(
+                        "Đã gửi lệnh bật máy. Máy cần vài chục giây để khởi động.",
+                        "The wake-up packet is sent. Starting takes a while.",
+                    );
+                    self.toast(text, Tone::Good);
+                }
+                Msg::Woken(Err(e)) => {
+                    let text = trf!("Không gửi được lệnh bật máy: {}", "Not sent: {}", e);
+                    self.toast(text, Tone::Bad);
+                }
                 Msg::Data(data) if data.site == self.settings.site => {
                     self.data = *data;
                     self.rows_old = true;
@@ -215,35 +278,20 @@ impl App {
                 Msg::Data(_) => {}
                 Msg::Connections(answer) => self.got_connections(answer),
                 Msg::Live(live) => self.got_live(live),
-                Msg::Ended { site, end, summary, seconds } => {
-                    // Without a summary nothing was saved, so what the scan found stays visible.
-                    if summary.is_some() || end == End::NetworkLost {
-                        self.running = None;
-                    } else if let Some(running) = self.running.take() {
-                        self.data.picture =
-                            model::live_sightings(&self.data.devices, &running.hosts, now());
+                Msg::Ended { site, end, saved, seconds } => {
+                    let running = self.running.take();
+                    if site == self.settings.site {
+                        // What could not be saved stays visible.
+                        if let (Err(_), Some(r)) = (&saved, running) {
+                            let devices = &self.data.devices;
+                            self.data.picture = model::live_sightings(devices, &r.hosts, now());
+                        }
+                        self.ended = Some(Ended { end, seconds, time: now(), saved });
                     }
                     self.rows_old = true;
-                    if let (End::Complete, Some(s)) = (end, summary) {
-                        let place = self.sites.iter().find(|s| s.id == site);
-                        let text = trf!(
-                            "Quét xong {} sau {} giây: {} thiết bị đang bật, {} chưa từng thấy.",
-                            "Scanned {} in {} s: {} devices online, {} never seen before.",
-                            place.map_or("", |s| &s.name),
-                            seconds.round(),
-                            s.online,
-                            s.new_devices
-                        );
-                        self.toast(text, Tone::Good);
-                    } else if end == End::NetworkLost {
-                        let text = tr(
-                            "Mất kết nối mạng, đã dừng quét. Phần mềm giữ lại những gì đã thấy.",
-                            "The network is gone, so the scan stopped. What it found is kept.",
-                        );
-                        self.toast(text, Tone::Warning);
-                    }
                 }
                 Msg::Failed(e) => {
+                    self.start_ui.creating = false;
                     let text = trf!("Không lưu hoặc đọc được dữ liệu: {}", "Data error: {}", e);
                     self.toast(text, Tone::Bad);
                 }
@@ -290,19 +338,109 @@ impl App {
     }
 
     fn site_saved(&mut self, id: i64) {
-        if self.screen == Screen::Start {
+        if std::mem::take(&mut self.start_ui.creating) {
             self.open_site(id);
             self.screen = Screen::Scan;
             if let Some(targets) = self.site().and_then(|s| s.targets().ok()) {
-                let options = self.settings.scan_options(targets);
-                self.request_scan(options);
+                self.scan(targets);
             }
         } else {
             if id == self.settings.site {
                 self.scan_ui.targets = self.site().map(sites::range_text).unwrap_or_default();
+                self.sites_ui.draft = None;
             }
-            self.sites_ui.draft = None;
             self.toast(tr("Đã lưu địa điểm.", "The site is saved."), Tone::Good);
+        }
+    }
+
+    fn site_deleted(&mut self, id: i64) {
+        self.toast(tr("Đã xoá địa điểm.", "The site is deleted."), Tone::Good);
+        if id == self.settings.site {
+            match self.sites.first().map(|s| s.id) {
+                Some(next) => self.open_site(next),
+                None => {
+                    self.open_site(0);
+                    self.go(Screen::Start);
+                }
+            }
+        }
+    }
+
+    /// What is changed but not saved: its name, and why it cannot be saved as it is.
+    pub fn unsaved(&self) -> Option<(String, Option<&'static str>)> {
+        if let Some((id, form)) = &self.devices_ui.form {
+            let device = self.data.devices.iter().find(|d| d.id == *id)?;
+            let name = device.name().map_or(device.ip.to_string(), str::to_string);
+            let changed = *form != devices::Form::of(&device.details);
+            return changed.then(|| (name, form.read().err()));
+        }
+        let (draft, site) = (self.sites_ui.draft.as_ref()?, self.site()?);
+        (*draft != sites::Draft::of(site)).then(|| (site.name.clone(), draft.read().err()))
+    }
+
+    pub fn save_edits(&mut self) {
+        if let Some((id, Ok(details))) = self.devices_ui.form.take().map(|(i, f)| (i, f.read())) {
+            self.worker.save_details(self.settings.site, id, details.clone());
+            // The table shows the new name at once; the answer of the worker says the same.
+            if let Some(d) = self.data.devices.iter_mut().find(|d| d.id == id) {
+                d.details = details;
+            }
+            self.rows_old = true;
+            self.toast(tr("Đã lưu thông tin thiết bị.", "The device is saved."), Tone::Good);
+        }
+        if let Some(Ok(site)) = self.sites_ui.draft.as_ref().map(|d| d.read()) {
+            self.worker.save_site(site);
+        }
+    }
+
+    pub fn discard_edits(&mut self) {
+        self.devices_ui.form = None;
+        self.sites_ui.draft = None;
+    }
+
+    /// The open site as it is being edited.
+    pub fn edit_site(&mut self) -> Option<&mut Site> {
+        if self.sites_ui.draft.is_none() {
+            self.sites_ui.draft = self.site().map(sites::Draft::of);
+        }
+        self.sites_ui.draft.as_mut().map(|d| &mut d.site)
+    }
+
+    /// Does what the user wants, after asking about changes that are not saved.
+    pub fn attempt(&mut self, then: Then) {
+        if self.unsaved().is_some() {
+            self.dialog = Some(Dialog::Unsaved { then });
+        } else {
+            self.follow(then);
+        }
+    }
+
+    pub fn follow(&mut self, then: Then) {
+        match then {
+            Then::Go(screen) if screen == self.screen => {}
+            Then::Go(screen) => self.go(screen),
+            Then::Site(id) => {
+                if id != self.settings.site {
+                    self.open_site(id);
+                }
+                if self.screen == Screen::Start {
+                    self.go(Screen::Sites);
+                }
+            }
+            Then::Device(id) => {
+                self.devices_ui.selected = id;
+                self.devices_ui.form = None;
+            }
+            Then::Show(id) => {
+                self.go(Screen::Devices);
+                self.devices_ui.selected = Some(id);
+                self.devices_ui.filter = Default::default();
+                self.devices_ui.search.clear();
+            }
+            Then::Close if self.running.is_some() => {
+                self.dialog = Some(Dialog::Closing { stopping: false });
+            }
+            Then::Close => self.close_now = true,
         }
     }
 
@@ -340,6 +478,10 @@ impl App {
     }
 
     pub fn go(&mut self, screen: Screen) {
+        self.discard_edits();
+        // Without a site there is nothing to manage yet.
+        let first = screen == Screen::Sites && self.sites.is_empty();
+        let screen = if first { Screen::Start } else { screen };
         self.screen = screen;
         if screen == Screen::Start {
             self.start_ui = Default::default();
@@ -350,6 +492,16 @@ impl App {
     /// Everything of one frame.
     pub fn frame(&mut self, ctx: &egui::Context) {
         self.poll();
+        let had_dialog = self.dialog.is_some();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_now {
+            // Not again while it already waits for the scan to stop.
+            if !matches!(self.dialog, Some(Dialog::Closing { stopping: true })) {
+                self.attempt(Then::Close);
+            }
+            if !self.close_now {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
         self.sync_settings(ctx);
         self.refresh_rows();
         if self.running.is_some() {
@@ -367,7 +519,16 @@ impl App {
             Screen::Settings => self.settings_screen(ui),
             Screen::Start => self.start_screen(ui),
         });
-        dialogs::show(self, ctx);
+        // A dialog that has just been opened starts with the next frame, so that the key that
+        // opened it does not answer it as well.
+        if had_dialog {
+            dialogs::show(self, ctx);
+        } else if self.dialog.is_some() {
+            ctx.request_repaint();
+        }
+        if self.close_now {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.show_toast(ctx);
         titlebar::controls(ctx, self.dialog.is_some());
         titlebar::resize_edges(ctx);
@@ -429,8 +590,7 @@ impl App {
             group(ui, tr("QUẢN LÝ", "MANAGE"));
             manage.into_iter().for_each(|i| item(ui, i));
             if let Some(screen) = target {
-                let first = screen == S::Sites && self.sites.is_empty();
-                self.go(if first { S::Start } else { screen });
+                self.attempt(Then::Go(screen));
             }
 
             let bottom = ui.max_rect().with_min_y(edge.bottom() - 124.0).with_max_y(edge.bottom());
@@ -502,10 +662,53 @@ impl App {
             theme::icon(painter, icons::DOWN, arrow, 14.0, p.text2);
             let at = at + vec2(0.0, 17.0);
             theme::text(painter, at, width, &about, about_font, p.text2);
-            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.go(if self.sites.is_empty() { Screen::Start } else { Screen::Sites });
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.site_menu(ui, &response);
+        });
+    }
+
+    /// The list of sites below the name of the open one.
+    fn site_menu(&mut self, ui: &mut Ui, chooser: &egui::Response) {
+        use egui::popup::{popup_below_widget, PopupCloseBehavior};
+        use theme::MenuItem;
+        let id = ui.make_persistent_id("site-menu");
+        if chooser.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(id));
+        }
+        let all = self.connections.as_deref().unwrap_or_default();
+        let mut then = None;
+        popup_below_widget(ui, id, chooser, PopupCloseBehavior::CloseOnClick, |ui| {
+            ui.set_width(350.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                for site in &self.sites {
+                    let ranges = sites::range_text(site);
+                    let mut item = MenuItem::new(icons::PLACE, &site.name, &ranges);
+                    item.code = true;
+                    item.on = site.id == self.settings.site;
+                    if presence(site, all) == Presence::Here {
+                        item.end = tr("Đang kết nối", "You are here");
+                    }
+                    if ui.add(item).clicked() {
+                        then = Some(Then::Site(site.id));
+                    }
+                }
+            });
+            if !self.sites.is_empty() {
+                theme::menu_line(ui);
+            }
+            let label = tr("Thêm địa điểm", "Add a site");
+            if ui.add(MenuItem::new(icons::ADD, label, "")).clicked() {
+                then = Some(Then::Go(Screen::Start));
+            }
+            let label = tr("Quản lý địa điểm", "Manage sites");
+            if ui.add(MenuItem::new(icons::SETTINGS, label, "")).clicked() {
+                then = Some(Then::Go(Screen::Sites));
             }
         });
+        if let Some(then) = then {
+            self.attempt(then);
+        }
     }
 
     fn show_toast(&mut self, ctx: &egui::Context) {
@@ -602,8 +805,12 @@ mod tests {
 
         /// Paints one frame in the smallest window and returns every text in it.
         fn frame(&mut self) -> Vec<String> {
+            self.frame_with(vec![])
+        }
+
+        fn frame_with(&mut self, events: Vec<egui::Event>) -> Vec<String> {
             let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 680.0));
-            let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            let raw = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
             let app = self.app.as_mut().unwrap();
             let output = self.ctx.run(raw, |ctx| app.frame(ctx));
             let texts = output.shapes.iter().filter_map(|s| match &s.shape {
@@ -639,14 +846,13 @@ mod tests {
         assert_eq!(t.app().rows.iter().filter(|r| r.online).count(), 93);
         t.app().scan_ui.selected = Some([192, 168, 1, 77].into());
         t.app().devices_ui.selected = t.app().rows[0].device;
-        let vietnamese = |c: char| c.is_alphabetic() && !c.is_ascii();
         for screen in SCREENS {
             t.app().go(screen);
             t.frame();
             let texts = t.frame();
             assert!(texts.len() > 15, "{screen:?} is empty");
-            for text in texts.iter().filter(|x| *x != "Tiếng Việt") {
-                assert!(!text.contains(vietnamese), "{screen:?} says {text}");
+            for text in texts {
+                assert!(!vietnamese(&text), "{screen:?} says {text}");
             }
         }
     }
@@ -667,17 +873,147 @@ mod tests {
     fn what_cannot_be_scanned_is_refused() {
         let mut t = Test::new("refuse", false);
         t.wait(|a| a.connections.is_some());
-        for (targets, answer) in [("8.8.8.8", "internet"), ("abc", "abc"), ("", "Nothing")] {
+        for (targets, answer) in [("abc", "abc"), ("", "Nothing")] {
             t.app().scan_ui.targets = targets.into();
             t.app().scan_clicked();
             assert!(t.app().toast.take().unwrap().text.contains(answer), "{targets}");
         }
+        t.app().scan_ui.targets = "192.168.1.0/24, 8.8.8.8".into();
+        t.app().scan_clicked();
+        t.frame();
+        let texts = t.frame().join(" ");
+        assert!(texts.contains("1 addresses are public, starting with 8.8.8.8"), "{texts}");
+        t.app().dialog = None;
         t.app().scan_ui.targets = "192.168.1.0/24".into();
         t.app().settings.ports = crate::settings::Ports::Custom;
         t.app().settings.custom_ports = "80, web".into();
         t.app().scan_clicked();
-        assert!(t.app().toast.take().unwrap().text.contains("web"));
+        assert!(matches!(t.app().dialog, Some(Dialog::Ports { .. })));
         assert!(t.app().wanted.is_none() && t.app().running.is_none());
+    }
+
+    fn vietnamese(text: &str) -> bool {
+        text != "Tiếng Việt" && text.contains(|c: char| c.is_alphabetic() && !c.is_ascii())
+    }
+
+    #[test]
+    fn every_question_can_be_read_and_left() {
+        let mut t = Test::new("dialogs", false);
+        t.wait(|a| a.connections.is_some() && a.data.site != 0);
+        let site = t.app().settings.site;
+        let options = t.app().settings.scan_options(vec![[8, 8, 8, 8].into()]);
+        t.app().edit_site().unwrap().vlans.push(Vlan { number: 20, ..Vlan::default() });
+        let (text, title, typed) = (String::new(), String::new(), String::new());
+        let all = [
+            Dialog::Ports { text },
+            Dialog::Public { wanted: Wanted { site, options }, allowed: false },
+            Dialog::Range { index: Some(0), range: Range::default() },
+            Dialog::Vlan { index: None, number: "20".into(), vlan: Vlan::default() },
+            Dialog::DeleteSite { site, typed },
+            Dialog::Handle { finding: 1, title, note: String::new() },
+            Dialog::Unsaved { then: Then::Close },
+        ];
+        for dialog in all {
+            t.app().dialog = Some(dialog);
+            t.frame();
+            let with = t.frame();
+            assert!(with.iter().all(|x| !vietnamese(x)), "{with:?}");
+            assert!(t.app().dialog.is_some());
+            let event = |pressed| egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            t.frame_with(vec![event(true), event(false)]);
+            assert!(t.app().dialog.is_none(), "Escape leaves it: {with:?}");
+            assert!(t.frame().len() < with.len());
+        }
+        assert_eq!(t.app().sites.len(), 1, "nothing was done");
+        assert!(!t.app().close_now);
+    }
+
+    #[test]
+    fn changes_that_are_not_saved_stop_the_user() {
+        let mut t = Test::new("edits", false);
+        t.wait(|a| a.data.site != 0);
+        t.app().go(Screen::Sites);
+        t.app().edit_site().unwrap().notes = "Second floor".into();
+        t.app().attempt(Then::Go(Screen::Scan));
+        assert_eq!(t.app().screen, Screen::Sites);
+        assert!(matches!(t.app().dialog, Some(Dialog::Unsaved { .. })));
+        // The answer "Save".
+        t.app().dialog = None;
+        t.app().save_edits();
+        t.app().discard_edits();
+        t.app().follow(Then::Go(Screen::Scan));
+        t.wait(|a| a.sites[0].notes == "Second floor");
+        assert_eq!(t.app().screen, Screen::Scan);
+        assert!(t.app().unsaved().is_none());
+        // Looking at a site without changing it is no change.
+        t.app().edit_site();
+        t.app().attempt(Then::Close);
+        assert!(t.app().close_now);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_explained_and_kept() {
+        let mut t = Test::new("broken", false);
+        t.app = None;
+        let file = t.folder.join(DATA_FILE);
+        std::fs::write(&file, "this is no database, but it may be valuable").unwrap();
+        let network = Arc::new(Demo { elsewhere: false, quick: true });
+        let text = App::open(&t.ctx, t.folder.clone(), network).err().unwrap();
+        let mut broken = dialogs::Broken::new(text, t.folder.clone());
+        let mut output = Default::default();
+        for _ in 0..3 {
+            output = t.ctx.run(egui::RawInput::default(), |ctx| broken.frame(ctx));
+        }
+        let shown = format!("{:?}", output.shapes);
+        assert!(shown.contains(DATA_FILE), "the path is shown");
+        assert_eq!(std::fs::read(&file).unwrap().len(), 43);
+    }
+
+    #[test]
+    fn closing_waits_for_the_scan_to_stop() {
+        let mut t = Test::new("closing", false);
+        t.wait(|a| a.connections.is_some());
+        t.app().scan_clicked();
+        t.wait(|a| a.running.is_some());
+        t.app().follow(Then::Close);
+        assert!(!t.app().close_now);
+        t.app().dialog = Some(Dialog::Closing { stopping: true });
+        t.app().running.as_ref().unwrap().stop.stop();
+        t.wait(|a| a.close_now);
+        assert!(t.app().running.is_none(), "it closes only after the scan was saved");
+    }
+
+    #[test]
+    fn after_the_last_site_is_deleted_a_new_one_can_be_made() {
+        let mut t = Test::new("last", false);
+        t.wait(|a| a.connections.is_some() && a.data.site != 0);
+        let site = t.app().settings.site;
+        t.app().worker.delete_site(site);
+        t.wait(|a| a.sites.is_empty() && a.screen == Screen::Start);
+        t.app().go(Screen::Sites);
+        assert_eq!(t.app().screen, Screen::Start);
+        t.frame();
+    }
+
+    #[test]
+    fn the_map_follows_the_chosen_device() {
+        let mut t = Test::new("ranges", false);
+        t.wait(|a| a.connections.is_some());
+        t.app().scan_ui.targets = "192.168.1.0/24, 10.10.0.0/22".into();
+        t.frame();
+        let shown = |t: &mut Test| {
+            let texts = t.frame();
+            texts.into_iter().find(|x| x.ends_with(" online")).unwrap_or_default()
+        };
+        assert!(shown(&mut t).starts_with("10.10.0.0/24"));
+        t.app().scan_ui.choose([192, 168, 1, 7].into());
+        assert!(shown(&mut t).starts_with("192.168.1.0/24"));
     }
 
     #[test]

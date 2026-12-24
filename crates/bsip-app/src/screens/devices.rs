@@ -1,14 +1,14 @@
 //! The Devices screen: everything ever seen at the site, and what the user knows about it.
 
-use super::{line, name_of, split, vendor_of};
-use crate::app::App;
+use super::{line, menu, name_of, no_match, split, vendor_of};
+use crate::app::{App, Then};
 use crate::i18n::{date, now, tr, when_short};
 use crate::model::Row;
 use crate::theme::{self, pal, Column, Kind, Tone};
 use crate::{icons, trf};
 use bsip_core::device::{Details, State};
-use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, Frame, Margin, Rect, Sense, Ui};
-use std::collections::{HashMap, HashSet};
+use eframe::egui::{self, pos2, vec2, CornerRadius, Frame, Margin, Rect, Sense, Ui};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Filter {
@@ -88,8 +88,8 @@ pub struct DevicesUi {
     pub search: String,
     pub checked: HashSet<i64>,
     pub selected: Option<i64>,
-    /// What was typed and not saved yet, by device.
-    pub forms: HashMap<i64, Form>,
+    /// What was typed for a device and is not saved yet.
+    pub form: Option<(i64, Form)>,
 }
 
 impl App {
@@ -158,48 +158,77 @@ impl App {
         let (site, now) = (self.site().cloned(), now());
         let selected = self.devices_ui.selected;
         let is_selected = |i: usize| shown[i].device == selected;
+        let key = |i: usize| (shown[i].device, shown[i].ip);
+        let tested = self.settings.port_list();
+        let mut action = None;
+        let menu = |ui: &mut Ui, i: usize| {
+            if let Some(what) = menu::show(ui, shown[i], &tested) {
+                action = Some((what, shown[i].clone()));
+            }
+        };
+        let list = ("devices", &columns[..], shown.len());
         let ticks = &mut self.devices_ui.checked;
-        let clicked =
-            theme::table(ui, body, "devices", &columns, shown.len(), is_selected, |ui, i| {
-                let row = shown[i];
-                let id = row.device.unwrap_or_default();
-                let (at, _) = ui.cell(0);
-                let square = Rect::from_center_size(at + vec2(9.0, 0.0), vec2(26.0, 32.0));
-                let mut on = ticks.contains(&id);
-                let salt = ui.ui.id().with(("tick", id, row.ip));
-                if theme::check_at(ui.ui, square, salt, &mut on).changed() {
-                    if on {
-                        ticks.insert(id);
-                    } else {
-                        ticks.remove(&id);
-                    }
+        let paint = |ui: &mut theme::RowUi, i: usize| {
+            let row = shown[i];
+            let id = row.device.unwrap_or_default();
+            let (at, _) = ui.cell(0);
+            let square = Rect::from_center_size(at + vec2(9.0, 0.0), vec2(26.0, 32.0));
+            let mut on = ticks.contains(&id);
+            let salt = ui.ui.id().with(("tick", id, row.ip));
+            if theme::check_at(ui.ui, square, salt, &mut on).changed() {
+                if on {
+                    ticks.insert(id);
+                } else {
+                    ticks.remove(&id);
                 }
-                ui.text(1, &row.ip.to_string(), theme::mono(12.5), p.text);
-                let (name, color) = name_of(row);
-                ui.text(2, name, theme::semi(13.0), color);
-                if wide {
-                    let vendor = vendor_of(row, site.as_ref());
-                    ui.text(3, &vendor, theme::regular(13.0), p.text2);
-                }
-                let seen = match row.online {
-                    true => tr("Đang bật", "Online").to_string(),
-                    false => when_short(row.last_seen, now),
-                };
-                ui.text(last - 1, &seen, theme::regular(13.0), p.text2);
-                let (label, tone) = theme::state_badge(row.state);
-                ui.badge(last, label, tone);
-            });
-        if shown.is_empty() {
-            let text = tr("Không có thiết bị nào khớp.", "No device matches.");
-            let font = theme::regular(14.0);
-            ui.painter().text(body.center(), Align2::CENTER_CENTER, text, font, p.text2);
+            }
+            ui.text(1, &row.ip.to_string(), theme::mono(12.5), p.text);
+            let (name, color) = name_of(row);
+            ui.text(2, name, theme::semi(13.0), color);
+            if wide {
+                let vendor = vendor_of(row, site.as_ref());
+                ui.text(3, &vendor, theme::regular(13.0), p.text2);
+            }
+            let seen = match row.online {
+                true => tr("Đang bật", "Online").to_string(),
+                false => when_short(row.last_seen, now),
+            };
+            ui.text(last - 1, &seen, theme::regular(13.0), p.text2);
+            let (label, tone) = theme::state_badge(row.state);
+            ui.badge(last, label, tone);
+        };
+        let clicked = theme::table(ui, body, list, key, is_selected, paint, menu);
+        // The box in the head ticks what the filter and the search leave.
+        let ids: Vec<i64> = shown.iter().filter_map(|r| r.device).collect();
+        let mut all = !ids.is_empty() && ids.iter().all(|id| ticks.contains(id));
+        let square = theme::head_tick(body);
+        let r = theme::check_at(ui, square, ui.id().with("tick-all"), &mut all);
+        if r.changed() {
+            match all {
+                true => ticks.extend(&ids),
+                false => ids.iter().for_each(|id| {
+                    ticks.remove(id);
+                }),
+            }
         }
-        if let Some(i) = clicked {
-            self.devices_ui.selected = shown[i].device;
+        r.on_hover_text(tr("Chọn tất cả trong danh sách", "Choose all in the list"));
+        let below = body.with_min_y(body.top() + theme::HEAD_H);
+        let loaded = self.data.site == self.settings.site;
+        let clear = shown.is_empty() && loaded && no_match(ui, below, &self.devices_ui.search);
+        let clicked = clicked.map(|i| shown[i].device).filter(|id| *id != selected);
+        if clear {
+            self.devices_ui.filter = Filter::All;
+            self.devices_ui.search.clear();
         }
         if checked > 0 {
             let bar = Rect::from_min_max(pos2(inner.left(), body.bottom()), inner.max);
             self.bulk_bar(ui, bar, checked);
+        }
+        if let Some(id) = clicked {
+            self.attempt(Then::Device(id));
+        }
+        if let Some((what, row)) = action {
+            self.device_action(ui, what, &row);
         }
     }
 
@@ -251,61 +280,59 @@ impl App {
         inner.max.y = foot.top() - 8.0;
         let vendor = vendor_of(&row, self.site());
         let saved = Form::of(&device.details);
-        let form = self.devices_ui.forms.entry(device.id).or_insert_with(|| saved.clone());
+        let typed = self.devices_ui.form.take().filter(|(id, _)| *id == device.id);
+        let mut form = typed.map_or_else(|| saved.clone(), |(_, form)| form);
 
-        theme::at(ui, inner, |ui| {
-            let area = egui::ScrollArea::vertical().id_salt("form").auto_shrink(false);
-            area.show(ui, |ui| {
-                let width = ui.available_width();
-                let (label, tone) = theme::state_badge(row.state);
-                let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
-                let tile = Rect::from_min_size(head.min, vec2(44.0, 44.0));
-                theme::icon_tile(ui.painter(), tile, icons::UNKNOWN, tone.colors());
-                let at = tile.right_center() + vec2(12.0, -10.0);
-                let name = name_of(&row).0;
-                theme::text(ui.painter(), at, width - 58.0, name, theme::semi(16.0), p.text);
-                let at = at + vec2(0.0, 21.0);
-                let ip = row.ip.to_string();
-                theme::text(ui.painter(), at, 120.0, &ip, theme::mono(12.5), p.text2);
-                let badge_w = theme::width_of(ui, label, theme::semi(12.0)) + 26.0;
-                let at = pos2(head.right() - badge_w, at.y);
-                theme::badge_at(ui.painter(), at, badge_w, label, tone);
-                ui.add_space(4.0);
-                let frame = Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(10));
-                frame.inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    theme::fact(ui, tr("Hãng", "Maker"), &vendor, false);
-                    if let Some(mac) = row.mac {
-                        theme::fact(ui, "MAC", &mac.to_string(), true);
-                    }
-                    if let Some(name) = &device.network_name {
-                        theme::fact(ui, tr("Tên trên mạng", "Network name"), name, false);
-                    }
-                });
-                ui.add_space(4.0);
-                let title = tr("Thông tin bạn ghi", "What you know");
-                theme::label(ui, title, theme::semi(14.0), p.text);
-                let field = |ui: &mut Ui, label: &str, value: &mut String, width: f32| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        theme::field_label(ui, label);
-                        ui.add(theme::input(value, "", width));
-                    });
-                };
-                field(ui, tr("Tên hiển thị", "Name to show"), &mut form.name, width);
-                field(ui, tr("Vị trí", "Place"), &mut form.location, width);
-                field(ui, tr("Người phụ trách", "Who looks after it"), &mut form.owner, width);
-                ui.horizontal(|ui| {
-                    let half = (width - 8.0) / 2.0;
-                    field(ui, tr("VLAN được phép", "Allowed VLANs"), &mut form.vlans, half);
-                    field(ui, tr("IP cố định", "Fixed IP"), &mut form.fixed_ip, half);
-                });
-                field(ui, tr("Ghi chú", "Notes"), &mut form.notes, width);
+        theme::page(ui, inner, "form", |ui| {
+            let width = ui.available_width();
+            let (label, tone) = theme::state_badge(row.state);
+            let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+            let tile = Rect::from_min_size(head.min, vec2(44.0, 44.0));
+            theme::icon_tile(ui.painter(), tile, icons::UNKNOWN, tone.colors());
+            let at = tile.right_center() + vec2(12.0, -10.0);
+            let name = name_of(&row).0;
+            theme::text(ui.painter(), at, width - 58.0, name, theme::semi(16.0), p.text);
+            let at = at + vec2(0.0, 21.0);
+            let ip = row.ip.to_string();
+            theme::text(ui.painter(), at, 120.0, &ip, theme::mono(12.5), p.text2);
+            let badge_w = theme::width_of(ui, label, theme::semi(12.0)) + 26.0;
+            let at = pos2(head.right() - badge_w, at.y);
+            theme::badge_at(ui.painter(), at, badge_w, label, tone);
+            ui.add_space(4.0);
+            let frame = Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(10));
+            frame.inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                theme::fact(ui, tr("Hãng", "Maker"), &vendor, false);
+                if let Some(mac) = row.mac {
+                    theme::fact(ui, "MAC", &mac.to_string(), true);
+                }
+                if let Some(name) = &device.network_name {
+                    theme::fact(ui, tr("Tên trên mạng", "Network name"), name, false);
+                }
             });
+            ui.add_space(4.0);
+            let title = tr("Thông tin bạn ghi", "What you know");
+            theme::label(ui, title, theme::semi(14.0), p.text);
+            let field = |ui: &mut Ui, label: &str, value: &mut String, width: f32| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    theme::field_label(ui, label);
+                    ui.add(theme::input(value, "", width));
+                });
+            };
+            field(ui, tr("Tên hiển thị", "Name to show"), &mut form.name, width);
+            field(ui, tr("Vị trí", "Place"), &mut form.location, width);
+            field(ui, tr("Người phụ trách", "Who looks after it"), &mut form.owner, width);
+            ui.horizontal(|ui| {
+                let half = (width - 8.0) / 2.0;
+                field(ui, tr("VLAN được phép", "Allowed VLANs"), &mut form.vlans, half);
+                field(ui, tr("IP cố định", "Fixed IP"), &mut form.fixed_ip, half);
+            });
+            field(ui, tr("Ghi chú", "Notes"), &mut form.notes, width);
         });
 
-        let (changed, details) = (*form != saved, form.read());
-        let mut save = false;
+        let (changed, details) = (form != saved, form.read());
+        let (mut save, mut discard) = (false, false);
         theme::at(ui, foot, |ui| {
             let seen = date(device.first_seen);
             let (text, color) = match &details {
@@ -325,23 +352,15 @@ impl App {
         theme::at(ui, buttons, |ui| {
             ui.horizontal(|ui| {
                 let half = (buttons.width() - 8.0) / 2.0;
-                let discard = tr("Bỏ thay đổi", "Discard");
-                let discard = theme::button(Kind::Secondary, discard).width(half);
-                if ui.add_enabled(changed, discard).clicked() {
-                    self.devices_ui.forms.remove(&device.id);
-                }
+                let button = theme::button(Kind::Secondary, tr("Bỏ thay đổi", "Discard"));
+                discard = ui.add_enabled(changed, button.width(half)).clicked();
                 let button = theme::button(Kind::Primary, tr("Lưu", "Save")).width(half);
                 save = ui.add_enabled(changed && details.is_ok(), button).clicked();
             });
         });
-        if let (true, Ok(details)) = (save, details) {
-            self.worker.save_details(self.settings.site, device.id, details.clone());
-            // The table shows the new name at once; the answer of the worker says the same.
-            if let Some(d) = self.data.devices.iter_mut().find(|d| d.id == device.id) {
-                d.details = details;
-            }
-            self.devices_ui.forms.remove(&device.id);
-            self.toast(tr("Đã lưu thông tin thiết bị.", "The device is saved."), Tone::Good);
+        self.devices_ui.form = (changed && !discard).then_some((device.id, form));
+        if save {
+            self.save_edits();
         }
     }
 }

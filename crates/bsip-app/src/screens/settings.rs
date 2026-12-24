@@ -172,7 +172,7 @@ impl App {
             setting(ui, tr("Thư mục dữ liệu", "Data folder"), &shown, |ui| {
                 let open = theme::button(Kind::Secondary, tr("Mở thư mục", "Open folder"));
                 if ui.add(open.icon(icons::OPEN)).clicked() {
-                    let _ = std::process::Command::new("explorer").arg(&self.folder).spawn();
+                    crate::open::folder(&self.folder);
                 }
             });
         });

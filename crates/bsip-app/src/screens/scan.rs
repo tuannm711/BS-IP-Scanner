@@ -1,22 +1,25 @@
 //! The Scan screen: address map, table that fills while the scan runs, details.
 
-use super::{line, name_of, split, vendor_of, vlan_text};
-use crate::app::App;
-use crate::i18n::{now, tr, when};
+use super::{empty, line, menu, name_of, no_match, split, vendor_of, vlan_text};
+use crate::app::{App, Dialog, Screen};
+use crate::i18n::{clock, now, tr, when};
 use crate::model::{self, Cell, Row};
 use crate::settings::Ports;
 use crate::theme::{self, pal, Column, Kind, Tone};
-use crate::{icons, trf};
+use crate::network::presence;
+use crate::worker::End;
+use crate::{icons, open, trf};
 use bsip_core::device::State;
 use bsip_core::scan::Phase;
-use bsip_core::site::Site;
-use bsip_core::target::{is_internal, parse_ports, parse_targets, TargetError};
+use bsip_core::site::{Presence, Range, Site};
+use bsip_core::target::{parse_ports, parse_targets, TargetError};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke,
+    self, pos2, vec2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke,
     StrokeKind, Ui,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Filter {
@@ -32,6 +35,20 @@ pub struct ScanUi {
     pub filter: Filter,
     pub search: String,
     pub selected: Option<Ipv4Addr>,
+    /// The first address of the block on the map, once the user has chosen one.
+    block: Option<Ipv4Addr>,
+    /// The addresses that the field and the ranges of the site stand for.
+    read: Option<(String, Vec<Range>, Targets)>,
+}
+
+type Targets = Result<Rc<Vec<Ipv4Addr>>, TargetError>;
+
+impl ScanUi {
+    /// Chooses a device. The map goes to its range.
+    pub fn choose(&mut self, ip: Ipv4Addr) {
+        self.selected = Some(ip);
+        self.block = Some(model::base(ip));
+    }
 }
 
 pub fn explain(error: &TargetError) -> String {
@@ -50,13 +67,32 @@ pub fn explain(error: &TargetError) -> String {
     }
 }
 
+/// The line below the map.
+struct Status {
+    left: String,
+    right: String,
+    /// How much of the scan is done.
+    share: Option<f32>,
+}
+
 impl App {
     /// The addresses in the field. The text of the site stands for its ranges with exclusions.
-    fn targets(&self) -> Result<Vec<Ipv4Addr>, TargetError> {
-        match self.site() {
-            Some(site) if self.scan_ui.targets == super::sites::range_text(site) => site.targets(),
-            _ => parse_targets(&self.scan_ui.targets, ""),
+    /// They are worked out only when something changes: there may be 65,536 of them.
+    fn targets(&mut self) -> Targets {
+        let ranges = self.site().map(|s| s.ranges.clone()).unwrap_or_default();
+        let text = &self.scan_ui.targets;
+        if let Some((old, of, read)) = &self.scan_ui.read {
+            if old == text && *of == ranges {
+                return read.clone();
+            }
         }
+        let read = match self.site() {
+            Some(site) if *text == super::sites::range_text(site) => site.targets(),
+            _ => parse_targets(text, ""),
+        };
+        let read = read.map(Rc::new);
+        self.scan_ui.read = Some((text.clone(), ranges, read.clone()));
+        read
     }
 
     pub fn scan_clicked(&mut self) {
@@ -64,34 +100,186 @@ impl App {
             Ok(targets) => targets,
             Err(e) => return self.toast(explain(&e), Tone::Bad),
         };
-        if let Some(ip) = targets.iter().find(|ip| !is_internal(**ip)) {
-            let text = trf!(
-                "{} là địa chỉ ngoài internet. Phần mềm chỉ quét mạng nội bộ.",
-                "{} is on the internet. Only internal networks are scanned.",
-                ip
-            );
-            return self.toast(text, Tone::Bad);
+        let own = parse_ports(&self.settings.custom_ports);
+        if self.settings.ports == Ports::Custom && !own.is_ok_and(|list| !list.is_empty()) {
+            let text = self.settings.custom_ports.clone();
+            self.dialog = Some(Dialog::Ports { text });
+            return;
         }
-        if self.settings.ports == Ports::Custom {
-            if let Err(e) = parse_ports(&self.settings.custom_ports) {
-                return self.toast(explain_ports(&e), Tone::Bad);
-            }
-        }
-        let options = self.settings.scan_options(targets);
-        self.request_scan(options);
+        self.scan(targets.to_vec());
     }
 
     pub fn scan_screen(&mut self, ui: &mut Ui) {
         let mut rest = ui.max_rect();
         let head = line(&mut rest, 34.0, 14.0);
         self.scan_head(ui, head);
+        self.banner(ui, &mut rest);
         let targets = self.targets().unwrap_or_default();
-        let height = if self.is_scanning_here() { 163.0 } else { 135.0 };
+        let blocks = model::blocks(&targets);
+        let status = self.status(blocks.len() > 1);
+        let mut height = if blocks.len() > 1 { 147.0 } else { 135.0 };
+        if status.is_some() {
+            height += 28.0;
+        }
         let map = line(&mut rest, height, 16.0);
-        self.map(ui, map, &targets);
+        self.map(ui, map, &targets, &blocks, status);
         let (left, right) = split(rest);
         self.scan_list(ui, left);
         self.details(ui, right);
+    }
+
+    /// One message above the map, the most important one.
+    fn banner(&mut self, ui: &mut Ui, rest: &mut Rect) {
+        let Some(site) = self.site() else { return };
+        let warning = Tone::Warning.colors();
+        let again = Some(tr("Quét lại", "Scan again"));
+        let scans = self.numbers.get(&site.id).map_or(0, |n| n.scans);
+        let devices = &self.data.devices;
+        let all_new = !devices.is_empty() && devices.iter().all(|d| d.state == State::Unknown);
+        let ended = self.ended.as_ref().filter(|_| !self.is_scanning_here());
+        let (colors, icon, title, text, button) = match ended.map(|e| (&e.saved, e.end)) {
+            Some((Err(e), _)) => {
+                let why = match e.contains("disk is full") {
+                    true => tr("Ổ đĩa đầy.", "The disk is full.").to_string(),
+                    false => trf!("Chi tiết: {}.", "Details: {}.", e),
+                };
+                let text = trf!(
+                    "{} Kết quả vẫn còn trên màn hình cho tới khi bạn mở địa điểm khác hoặc đóng.",
+                    "{} The result stays on the screen until you open another site or close.",
+                    why
+                );
+                let title = tr("Không lưu được kết quả", "The result could not be saved");
+                (Tone::Bad.colors(), icons::ERROR, title, text, None)
+            }
+            Some((Ok(s), End::NetworkLost)) => (
+                warning,
+                icons::WARNING,
+                tr("Mất kết nối mạng, đã dừng quét", "The network is gone, the scan stopped"),
+                trf!("Giữ lại {} thiết bị đã tìm thấy.", "{} devices were kept.", s.online),
+                again,
+            ),
+            Some((Ok(_), End::Stopped)) => (
+                Tone::Neutral.colors(),
+                icons::STOP,
+                tr("Bạn đã dừng lần quét này", "You stopped this scan"),
+                tr(
+                    "Những máy chưa quét tới không bị coi là đang tắt.",
+                    "What was not reached is not taken for offline.",
+                )
+                .into(),
+                again,
+            ),
+            Some((Ok(_), End::Complete)) if scans == 1 && all_new => (
+                (pal().accent_soft, pal().accent_dark),
+                icons::CHECK,
+                tr("Lần quét đầu tiên đã xong", "The first scan is done"),
+                trf!(
+                    "{} thiết bị đều đang là “chưa xác định”. Xem một lượt rồi duyệt những máy \
+                     bạn biết.",
+                    "All {} devices are “unknown”. Look through them and approve those you know.",
+                    devices.len()
+                ),
+                Some(tr("Xem và duyệt", "Look and approve")),
+            ),
+            _ => {
+                let all = self.connections.as_deref().unwrap_or_default();
+                let used = ended.is_some() || self.is_scanning_here();
+                if !used || all.is_empty() || presence(site, all) != Presence::Unclear {
+                    return;
+                }
+                let why = if site.gateway_mac.is_none() {
+                    tr("Địa điểm này chưa lưu MAC của gateway.", "This site has no gateway MAC.")
+                } else if all.iter().any(|c| c.gateway_mac.is_some()) {
+                    tr("Nhiều mạng dùng chung MAC gateway này.", "Many networks have this MAC.")
+                } else {
+                    tr("Không đọc được MAC của gateway.", "The gateway MAC cannot be read.")
+                };
+                let name = &site.name;
+                let sure = trf!("Hãy chắc chắn bạn đang ở {}.", "Make sure that this is {}.", name);
+                let title = tr("Chưa kiểm tra được đây là địa điểm nào", "The site is not certain");
+                (warning, icons::WARNING, title, format!("{why} {sure}"), None)
+            }
+        };
+        let rect = line(rest, 58.0, 14.0);
+        let (bg, fg) = colors;
+        ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+        theme::icon(ui.painter(), icon, rect.left_center() + vec2(25.0, 0.0), 17.0, fg);
+        let mut room = rect.width() - 62.0;
+        let mut clicked = false;
+        if let Some(label) = button {
+            theme::at_right(ui, rect.shrink2(vec2(16.0, 0.0)), |ui| {
+                clicked = ui.add(theme::button(Kind::Secondary, label)).clicked();
+                room = ui.min_rect().left() - rect.left() - 62.0;
+            });
+        }
+        let at = rect.left_center() + vec2(46.0, 0.0);
+        theme::text(ui.painter(), at - vec2(0.0, 10.0), room, title, theme::semi(13.5), fg);
+        theme::text(ui.painter(), at + vec2(0.0, 10.0), room, &text, theme::regular(12.5), fg);
+        if clicked && button == again {
+            self.scan_clicked();
+        } else if clicked {
+            self.go(Screen::Devices);
+            self.devices_ui.filter = super::devices::Filter::Unknown;
+        }
+    }
+
+    /// The line below the map: how far the scan is, how it ended or what the map shows.
+    fn status(&self, many: bool) -> Option<Status> {
+        if let Some(running) = self.running.as_ref().filter(|r| r.site == self.settings.site) {
+            let (done, total) = (running.done, running.total.max(1));
+            // Finding devices takes about as long as everything after it.
+            let share = done as f32 / total as f32;
+            let (left, share) = match running.phase {
+                _ if running.stop.is_set() => {
+                    let left = tr(
+                        "Đang dừng, chờ các máy trả lời nốt",
+                        "Stopping, waiting for the last answers",
+                    );
+                    let right = tr("Tối đa 4 giây", "Up to 4 seconds").into();
+                    return Some(Status { left: left.into(), right, share: None });
+                }
+                Phase::Discovery => (
+                    trf!("Đang tìm thiết bị, {} trên {}", "Finding devices, {} of {}", done, total),
+                    share * 0.5,
+                ),
+                Phase::Ports => (
+                    trf!("Đang kiểm tra cổng, {} trên {}", "Checking ports, {} of {}", done, total),
+                    0.5 + share * 0.3,
+                ),
+                Phase::Names => (
+                    trf!("Đang hỏi tên, {} trên {}", "Asking for names, {} of {}", done, total),
+                    0.8 + share * 0.2,
+                ),
+            };
+            let right = trf!("{} giây", "{} s", running.started.elapsed().as_secs());
+            return Some(Status { left, right, share: Some(share) });
+        }
+        if let Some(e) = self.ended.as_ref().filter(|e| e.end == End::Complete) {
+            let left = trf!(
+                "Quét xong lúc {}, mất {} giây",
+                "Scanned at {} in {} s",
+                clock(e.time),
+                e.seconds.round().max(1.0)
+            );
+            let right = e.saved.as_ref().map(|s| {
+                trf!(
+                    "{} đang bật, {} mới, {} cảnh báo",
+                    "{} online, {} new, {} findings",
+                    s.online,
+                    s.new_devices,
+                    self.data.open.len()
+                )
+            });
+            return Some(Status { left, right: right.unwrap_or_default(), share: None });
+        }
+        many.then(|| {
+            let left = tr(
+                "Mỗi lần xem một dải 254 địa chỉ. Chọn một thiết bị thì bản đồ tự chuyển tới dải \
+                 của nó.",
+                "The map shows 254 addresses. Choose a device and it goes to the range of it.",
+            );
+            Status { left: left.into(), right: String::new(), share: None }
+        })
     }
 
     fn scan_head(&mut self, ui: &mut Ui, rect: Rect) {
@@ -131,15 +319,26 @@ impl App {
                     "Common · {} ports",
                     bsip_core::target::COMMON_PORTS.len()
                 );
-                let mut items = vec![
+                let own = match self.settings.ports {
+                    Ports::Custom => {
+                        let count = self.settings.port_list().len();
+                        trf!("Tự chọn · {} cổng", "My own · {} ports", count)
+                    }
+                    _ => tr("Tự chọn cổng", "My own ports").into(),
+                };
+                let items = [
                     (Ports::Common, common),
                     (Ports::None, tr("Không quét cổng", "No ports").into()),
+                    (Ports::Custom, own),
                 ];
-                let s = &self.settings;
-                if !s.custom_ports.is_empty() || s.ports == Ports::Custom {
-                    items.push((Ports::Custom, tr("Cổng tự chọn", "My ports").into()));
+                match theme::select(ui, "ports", 180.0, self.settings.ports, &items) {
+                    Some(Ports::Custom) => {
+                        let text = self.settings.custom_ports.clone();
+                        self.dialog = Some(Dialog::Ports { text });
+                    }
+                    Some(ports) => self.settings.ports = ports,
+                    None => {}
                 }
-                theme::select(ui, "ports", 180.0, &mut self.settings.ports, &items);
                 if bad.is_some() {
                     ui.visuals_mut().override_text_color = Some(Tone::Bad.colors().1);
                 }
@@ -155,14 +354,35 @@ impl App {
         });
     }
 
-    fn map(&mut self, ui: &mut Ui, rect: Rect, targets: &[Ipv4Addr]) {
+    fn map(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        targets: &[Ipv4Addr],
+        blocks: &[Ipv4Addr],
+        status: Option<Status>,
+    ) {
         let p = pal();
         theme::card_at(ui.painter(), rect);
         let mut inner = rect.shrink2(vec2(18.0, 14.0));
-        let head = line(&mut inner, 20.0, 12.0);
+        // The chosen block as long as it is still scanned or holds the chosen device.
+        let own = self.scan_ui.selected.map(model::base);
+        let block = self.scan_ui.block.filter(|b| blocks.contains(b) || own == Some(*b));
+        let block = block.or(own).or(blocks.first().copied());
+        let many = blocks.len() > 1;
+        let head = line(&mut inner, if many { 32.0 } else { 20.0 }, 12.0);
         let title = tr("Bản đồ dải địa chỉ", "Address map");
         let painter = ui.painter().clone();
-        theme::text(&painter, head.left_center(), 300.0, title, theme::semi(14.0), p.text);
+        let mut start = head.left_center();
+        // In a small window the list of ranges takes the place of the title.
+        let wide = rect.width() > 1000.0;
+        if wide || !many {
+            let font = theme::semi(14.0);
+            start.x = theme::text(&painter, start, 300.0, title, font, p.text).right() + 14.0;
+        }
+        if let (true, Some(block)) = (many, block) {
+            self.block_chooser(ui, head.with_min_x(start.x), blocks, block, wide);
+        }
         let legend = [
             (p.cell_free, tr("Trống", "Free")),
             (p.cell_offline, tr("Đã biết, đang tắt", "Known, offline")),
@@ -191,13 +411,17 @@ impl App {
         ];
         let stats_w = if rect.width() < 1000.0 { 256.0 } else { 312.0 };
         // The numbers share the room that their labels leave.
-        let label_w = |label: &str| theme::width_of(ui, label, theme::regular(12.5));
-        let used: f32 = numbers.iter().map(|(_, label, _)| label_w(label)).sum();
+        let width = |(n, label, _): &(usize, &str, Color32)| {
+            let number = theme::width_of(ui, &n.to_string(), theme::bold(22.0));
+            theme::width_of(ui, label, theme::regular(12.5)).max(number)
+        };
+        let widths = numbers.each_ref().map(width);
+        let used: f32 = widths.iter().sum();
         let gap = (stats_w - 16.0 - used) / 2.0;
         let mut next = body.right() - stats_w + 16.0;
-        for (n, label, color) in numbers {
+        for ((n, label, color), width) in numbers.into_iter().zip(widths) {
             let x = next;
-            next += label_w(label) + gap;
+            next += width + gap;
             let at = pos2(x, body.center().y - 12.0);
             theme::text(&painter, at, 90.0, &n.to_string(), theme::bold(22.0), color);
             let at = pos2(x, body.center().y + 12.0);
@@ -205,55 +429,37 @@ impl App {
         }
 
         let grid = body.with_max_x(body.right() - stats_w - 12.0);
-        self.grid(ui, grid, targets);
+        if let Some(block) = block {
+            self.grid(ui, grid, targets, block);
+        }
 
-        if let Some(running) = self.running.as_ref().filter(|r| r.site == self.settings.site) {
-            let (done, total) = (running.done, running.total.max(1));
-            let seconds = running.started.elapsed().as_secs();
-            let text = match running.phase {
-                _ if running.stop.is_set() => {
-                    tr("Đang dừng, chờ các máy trả lời nốt", "Stopping").to_string()
-                }
-                Phase::Discovery => {
-                    trf!("Đang tìm thiết bị, {} trên {}", "Finding devices, {} of {}", done, total)
-                }
-                Phase::Ports => {
-                    trf!("Đang kiểm tra cổng, {} trên {}", "Checking ports, {} of {}", done, total)
-                }
-                Phase::Names => {
-                    trf!("Đang hỏi tên, {} trên {}", "Asking for names, {} of {}", done, total)
-                }
-            };
-            let at = inner.left_top() + vec2(0.0, 8.0);
-            let painted = theme::text(&painter, at, 320.0, &text, theme::regular(12.5), p.text2);
-            let time = trf!("{} giây", "{} s", seconds);
-            let time_w = theme::width_of(ui, &time, theme::mono(12.0));
-            let at = pos2(inner.right() - time_w, at.y);
-            theme::text(&painter, at, time_w + 2.0, &time, theme::mono(12.0), p.text2);
+        let Some(status) = status else { return };
+        let at = inner.left_top() + vec2(0.0, 8.0);
+        let right_w = theme::width_of(ui, &status.right, theme::mono(12.0));
+        let room = inner.width() - right_w - 16.0;
+        let left = status.left.as_str();
+        let painted = theme::text(&painter, at, room, left, theme::regular(12.5), p.text2);
+        let at = pos2(inner.right() - right_w, at.y);
+        let font = if status.share.is_some() { theme::mono(12.0) } else { theme::regular(12.5) };
+        let right_w = theme::width_of(ui, &status.right, font.clone());
+        let right = pos2(inner.right() - right_w, at.y);
+        theme::text(&painter, right, right_w + 2.0, &status.right, font, p.text2);
+        if let Some(share) = status.share {
             let bar = Rect::from_min_max(
                 pos2(painted.left().max(inner.left()) + 260.0, at.y - 3.0),
                 pos2(at.x - 16.0, at.y + 3.0),
             );
             painter.rect_filled(bar, CornerRadius::same(3), p.cell_free);
-            // Finding devices takes about as long as everything after it.
-            let share = done as f32 / total as f32;
-            let share = match running.phase {
-                Phase::Discovery => share * 0.5,
-                Phase::Ports => 0.5 + share * 0.3,
-                Phase::Names => 0.8 + share * 0.2,
-            };
             let filled = bar.with_max_x(bar.left() + bar.width() * share);
             painter.rect_filled(filled, CornerRadius::same(3), p.accent_fill);
         }
     }
 
     /// 256 addresses in four lines of 64.
-    fn grid(&mut self, ui: &mut Ui, rect: Rect, targets: &[Ipv4Addr]) {
+    fn grid(&mut self, ui: &mut Ui, rect: Rect, targets: &[Ipv4Addr], block: Ipv4Addr) {
         const LABEL: f32 = 38.0;
         let p = pal();
-        let center = self.scan_ui.selected.or(targets.first().copied());
-        let Some(center) = center else { return };
-        let cells = model::block(center, targets, &self.rows);
+        let cells = model::block(block, targets, &self.rows);
         let gap = if rect.width() < 640.0 { 2.0 } else { 3.0 };
         let step = ((rect.width() - LABEL + gap) / 64.0).min(13.0);
         let size = vec2(step - gap, 16.0);
@@ -273,7 +479,7 @@ impl App {
             let inside = x >= 0.0 && y >= 0.0 && x < 64.0 * step && y < 76.0;
             inside.then_some((y / 19.0) as usize * 64 + (x / step) as usize)
         });
-        let base = u32::from(center) & 0xFFFF_FF00;
+        let base = u32::from(block);
         let painter = ui.painter();
         for (i, (cell, row)) in cells.iter().enumerate() {
             let color = match cell {
@@ -302,8 +508,42 @@ impl App {
                 _ => format!("{ip}\n{}", tr("Trống", "Free")),
             };
             if response.on_hover_text_at_pointer(text).clicked() && row.is_some() {
-                self.scan_ui.selected = Some(ip);
+                self.scan_ui.choose(ip);
             }
+        }
+    }
+
+    /// The list of ranges, for a site with more than one.
+    fn block_chooser(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        blocks: &[Ipv4Addr],
+        shown: Ipv4Addr,
+        with_place: bool,
+    ) {
+        let mut online: HashMap<Ipv4Addr, usize> = HashMap::new();
+        for row in self.rows.iter().filter(|r| r.online) {
+            *online.entry(model::base(row.ip)).or_default() += 1;
+        }
+        let label = |b: &Ipv4Addr| {
+            let count = online.get(b).copied().unwrap_or_default();
+            trf!("{}/24 · {} máy đang bật", "{}/24 · {} online", b, count)
+        };
+        let mut items: Vec<_> = blocks.iter().map(|b| (*b, label(b))).collect();
+        let place = blocks.iter().position(|b| *b == shown);
+        if place.is_none() {
+            items.push((shown, label(&shown)));
+        }
+        theme::at(ui, rect, |ui| {
+            if let Some(b) = theme::select(ui, "block", 270.0, shown, &items) {
+                self.scan_ui.block = Some(b);
+            }
+        });
+        if let (true, Some(place)) = (with_place, place) {
+            let text = trf!("Dải {} trên {}", "Range {} of {}", place + 1, blocks.len());
+            let at = rect.left_center() + vec2(284.0, 0.0);
+            theme::text(ui.painter(), at, 120.0, &text, theme::regular(12.5), pal().text2);
         }
     }
 
@@ -346,6 +586,23 @@ impl App {
 
         let mut inner = theme::card_at(ui.painter(), rect);
         inner.max.y -= theme::TABLE_FOOT;
+        let loaded = self.data.site == self.settings.site;
+        if loaded && self.data.devices.is_empty() && self.rows.is_empty() {
+            if !self.is_scanning_here() {
+                let text = trf!(
+                    "Bấm Quét để tìm các thiết bị trong {}. Thiết bị hiện ra ngay trong lúc quét.",
+                    "Press Scan to find the devices in {}. They appear while the scan runs.",
+                    self.scan_ui.targets
+                );
+                let title = tr("Chưa có thiết bị nào", "No devices yet");
+                let icon = (icons::SCAN, (p.accent_soft, p.accent));
+                let button = theme::button(Kind::Primary, tr("Quét", "Scan")).icon(icons::SCAN);
+                if empty(ui, inner, Some(icon), (title, &text), Some(button)) {
+                    self.scan_clicked();
+                }
+            }
+            return;
+        }
         let site = self.site();
         let wide = rect.width() > 620.0;
         let column = |title, min, share| Column { title, min, share };
@@ -361,29 +618,41 @@ impl App {
         let last = columns.len() - 1;
         let selected = self.scan_ui.selected;
         let is_selected = |i: usize| Some(shown[i].ip) == selected;
-        let clicked =
-            theme::table(ui, inner, "scan", &columns, shown.len(), is_selected, |ui, i| {
-                let row = shown[i];
-                ui.text(0, &row.ip.to_string(), theme::mono(12.5), p.text);
-                let (name, color) = name_of(row);
-                ui.text(1, name, theme::semi(13.0), color);
-                if wide {
-                    ui.icon_text(2, icons::UNKNOWN, tr("Chưa rõ", "Not known"), p.text2);
-                }
-                ui.text(last - 1, &vendor_of(row, site), theme::regular(13.0), p.text2);
-                let (label, tone) = theme::state_badge(row.state);
-                ui.badge(last, label, tone);
-            });
-        if shown.is_empty() && !self.is_scanning_here() {
-            let text = match self.data.picture.is_empty() {
-                true => tr("Bấm Quét để tìm thiết bị.", "Press Scan to find devices."),
-                false => tr("Không có thiết bị nào khớp.", "No device matches."),
-            };
-            let (at, font) = (inner.center(), theme::regular(14.0));
-            ui.painter().text(at, Align2::CENTER_CENTER, text, font, p.text2);
+        let key = |i: usize| (shown[i].device, shown[i].ip);
+        let tested = self.settings.port_list();
+        let mut action = None;
+        let menu = |ui: &mut Ui, i: usize| {
+            if let Some(what) = menu::show(ui, shown[i], &tested) {
+                action = Some((what, shown[i].clone()));
+            }
+        };
+        let list = ("scan", &columns[..], shown.len());
+        let paint = |ui: &mut theme::RowUi, i: usize| {
+            let row = shown[i];
+            ui.text(0, &row.ip.to_string(), theme::mono(12.5), p.text);
+            let (name, color) = name_of(row);
+            ui.text(1, name, theme::semi(13.0), color);
+            if wide {
+                ui.icon_text(2, icons::UNKNOWN, tr("Chưa rõ", "Not known"), p.text2);
+            }
+            ui.text(last - 1, &vendor_of(row, site), theme::regular(13.0), p.text2);
+            let (label, tone) = theme::state_badge(row.state);
+            ui.badge(last, label, tone);
+        };
+        let clicked = theme::table(ui, inner, list, key, is_selected, paint, menu);
+        let nothing = shown.is_empty() && loaded && !self.is_scanning_here();
+        let below = inner.with_min_y(inner.top() + theme::HEAD_H);
+        let clear = nothing && no_match(ui, below, &self.scan_ui.search);
+        let clicked = clicked.map(|i| shown[i].ip);
+        if clear {
+            self.scan_ui.filter = Filter::All;
+            self.scan_ui.search.clear();
         }
-        if let Some(i) = clicked {
-            self.scan_ui.selected = Some(shown[i].ip);
+        if let Some(ip) = clicked {
+            self.scan_ui.choose(ip);
+        }
+        if let Some((what, row)) = action {
+            self.device_action(ui, what, &row);
         }
     }
 
@@ -402,21 +671,18 @@ impl App {
         let buttons = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 72.0), inner.max);
         inner.max.y = buttons.top() - 10.0;
         let site = self.site().cloned();
-        theme::at(ui, inner, |ui| {
-            let area = egui::ScrollArea::vertical().id_salt("details").auto_shrink(false);
-            area.show(ui, |ui| facts(ui, &row, site.as_ref()));
-        });
+        theme::page(ui, inner, "details", |ui| facts(ui, &row, site.as_ref()));
 
         let half = (buttons.width() - 8.0) / 2.0;
         let mut target = None;
         theme::at(ui, buttons, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            let web = [443, 80, 8443, 8080].into_iter().find(|n| row.ports().contains(n));
-            let open = theme::button(Kind::Soft, tr("Mở trang web", "Open web page"));
-            let open = open.icon(icons::OPEN).width(buttons.width());
-            let r = ui.add_enabled(web.is_some(), open);
-            if r.clicked() {
-                open_web(row.ip, web.unwrap_or(80));
+            let web = open::web_port(row.ports());
+            let button = theme::button(Kind::Soft, tr("Mở trang web", "Open web page"));
+            let button = button.icon(icons::OPEN).width(buttons.width());
+            let r = ui.add_enabled(web.is_some(), button);
+            if let Some(port) = web.filter(|_| r.clicked()) {
+                open::web(row.ip, port);
             }
             r.on_disabled_hover_text(tr("Thiết bị không mở cổng web.", "No web port is open."));
             ui.add_enabled_ui(row.device.is_some(), |ui| {
@@ -559,28 +825,26 @@ fn facts(ui: &mut Ui, row: &Row, site: Option<&Site>) {
     };
     if let Some((tone, text)) = hint {
         ui.add_space(10.0);
-        hint_box(ui, tone, text);
+        let icon = (row.mac.is_none()).then_some(icons::UNKNOWN);
+        hint_box(ui, tone, icon, text);
     }
 }
 
-pub fn hint_box(ui: &mut Ui, tone: Tone, text: &str) {
+/// A coloured box with one message. A neutral one is quiet.
+pub fn hint_box(ui: &mut Ui, tone: Tone, icon: Option<icons::Icon>, text: &str) {
     let (bg, fg) = tone.colors();
     let color: Color32 = if tone == Tone::Neutral { pal().text2 } else { fg };
     let frame = Frame::new().fill(bg).corner_radius(CornerRadius::same(10));
     frame.inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::label(ui, text, theme::regular(12.5), color);
+        ui.horizontal_top(|ui| {
+            if let Some(icon) = icon {
+                let (at, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                theme::icon(ui.painter(), icon, at.center(), 15.0, color);
+            }
+            ui.vertical(|ui| theme::label(ui, text, theme::regular(12.5), color));
+        });
     });
-}
-
-/// Opens the page of a device in the browser. Only an address and a port that the scan itself
-/// found go to Windows, never a name from the network.
-fn open_web(ip: Ipv4Addr, port: u16) {
-    let secure = matches!(port, 443 | 8443);
-    let scheme = if secure { "https" } else { "http" };
-    let _ = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", &format!("{scheme}://{ip}:{port}/")])
-        .spawn();
 }
 
 pub fn explain_ports(error: &TargetError) -> String {

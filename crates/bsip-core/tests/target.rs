@@ -79,3 +79,13 @@ fn addresses_as_short_text() {
     assert_eq!(parse_targets(&text, "").unwrap(), all);
     assert_eq!(to_text(&[]), "");
 }
+
+#[test]
+fn a_block_is_one_subnet_range_or_address() {
+    for good in ["10.0.0.0/8", " 192.168.20.0/24 ", "10.0.0.5-90", "10.0.0.5"] {
+        assert!(bsip_core::target::is_block(good), "{good}");
+    }
+    for bad in ["", "10.0.0.0/33", "kho", "10.0.0.0/24, 10.0.1.0/24"] {
+        assert!(!bsip_core::target::is_block(bad), "{bad}");
+    }
+}

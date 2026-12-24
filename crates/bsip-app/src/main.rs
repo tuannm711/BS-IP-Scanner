@@ -9,6 +9,7 @@ mod i18n;
 mod icons;
 mod model;
 mod network;
+mod open;
 mod screens;
 mod settings;
 #[cfg(debug_assertions)]
@@ -23,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const NAME: &str = "BS IP Scanner";
+pub const DATA_FILE: &str = "bs-ip-scanner.db";
 
 fn data_folder() -> PathBuf {
     if let Some(folder) = std::env::var_os("BSIP_DATA_DIR") {
@@ -127,7 +129,12 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         NAME,
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc, folder, network)?))),
+        Box::new(|cc| {
+            Ok(match app::App::new(cc, folder.clone(), network) {
+                Ok(app) => Box::new(app) as Box<dyn eframe::App>,
+                Err(text) => Box::new(screens::dialogs::Broken::new(text, folder)),
+            })
+        }),
     );
     if let Err(e) = &result {
         message(&e.to_string());

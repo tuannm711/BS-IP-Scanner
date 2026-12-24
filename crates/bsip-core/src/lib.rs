@@ -14,5 +14,6 @@ pub mod site;
 pub mod store;
 pub mod target;
 pub mod text;
+pub mod wake;
 #[cfg(windows)]
 pub mod win;

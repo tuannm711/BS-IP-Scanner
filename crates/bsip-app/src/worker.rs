@@ -5,6 +5,7 @@ use crate::i18n::now;
 use crate::network::{connections, Connection, Network};
 use crate::settings::Settings;
 use bsip_core::device::{Details, Device, State};
+use bsip_core::mac::Mac;
 use bsip_core::scan::{self, Host, Phase, ScanEvent, ScanOptions, StopFlag};
 use bsip_core::site::Site;
 use bsip_core::store::{
@@ -26,6 +27,7 @@ const DAY: i64 = 86_400;
 enum Cmd {
     Load(i64),
     SaveSite(Site),
+    DeleteSite(i64),
     SetState(i64, Vec<i64>, State),
     SaveDetails(i64, i64, Details),
     HandleFinding(i64, i64, String),
@@ -76,10 +78,13 @@ pub enum Msg {
     Sites(Vec<Site>, HashMap<i64, SiteNumbers>),
     /// A site was saved; its id.
     SiteSaved(i64),
+    SiteDeleted(i64),
     Data(Box<SiteData>),
     Connections(Result<Vec<Connection>, String>),
     Live(Live),
-    Ended { site: i64, end: End, summary: Option<Summary>, seconds: f32 },
+    Ended { site: i64, end: End, saved: Result<Summary, String>, seconds: f32 },
+    /// A Wake-on-LAN packet was sent, or why not.
+    Woken(Result<(), String>),
     /// Something could not be read or saved.
     Failed(String),
 }
@@ -124,7 +129,7 @@ impl Worker {
         let (opened_tx, opened) = channel();
         let out = Out { tx: out_tx, wake };
         let mut keeper =
-            Keeper { out: out.clone(), network: network.clone(), tx: tx.clone(), scan: None };
+            Keeper { out: out.clone(), network: network.clone(), tx: tx.clone(), error: None };
         let thread = std::thread::spawn(move || match open(&path) {
             Ok((mut store, start)) => {
                 let _ = opened_tx.send(Ok(start));
@@ -155,6 +160,9 @@ impl Worker {
     pub fn save_site(&self, site: Site) {
         self.send(Cmd::SaveSite(site));
     }
+    pub fn delete_site(&self, site: i64) {
+        self.send(Cmd::DeleteSite(site));
+    }
     pub fn set_state(&self, site: i64, devices: Vec<i64>, state: State) {
         self.send(Cmd::SetState(site, devices, state));
     }
@@ -173,6 +181,15 @@ impl Worker {
         let stop = StopFlag::default();
         self.send(Cmd::Scan(site, Box::new(options), stop.clone()));
         stop
+    }
+
+    /// Asks a computer to start; [`Msg::Woken`] tells whether the packet left.
+    pub fn wake(&self, mac: Mac) {
+        let (network, out) = (self.network.clone(), self.out.clone());
+        std::thread::spawn(move || {
+            let sent = network.adapters().and_then(|a| bsip_core::wake::send(mac, &a));
+            out.send(Msg::Woken(sent.map_err(|e| e.to_string())));
+        });
     }
 
     /// Reads the networks of this computer; [`Msg::Connections`] brings the answer.
@@ -213,8 +230,8 @@ struct Keeper {
     out: Out,
     network: Arc<dyn Network>,
     tx: Sender<Cmd>,
-    /// The scan whose hosts could not be saved; told only once.
-    scan: Option<i64>,
+    /// Why the running scan cannot be saved: the first thing that went wrong.
+    error: Option<String>,
 }
 
 impl Keeper {
@@ -226,6 +243,11 @@ impl Keeper {
                 let id = store.save_site(&site)?;
                 self.send_sites(store)?;
                 self.out.send(Msg::SiteSaved(id));
+            }
+            Cmd::DeleteSite(site) => {
+                store.delete_site(site)?;
+                self.send_sites(store)?;
+                self.out.send(Msg::SiteDeleted(site));
             }
             Cmd::SetState(site, devices, state) => {
                 store.set_state(&devices, state, now())?;
@@ -247,10 +269,8 @@ impl Keeper {
             Cmd::Scan(site, options, stop) => {
                 // When the scan cannot be saved it still runs, and its result can be seen.
                 let begun = store.begin_scan(site, &options.targets, &options.ports, now());
-                let scan = begun.unwrap_or_else(|e| {
-                    self.out.send(Msg::Failed(e.to_string()));
-                    0
-                });
+                self.error = begun.as_ref().err().map(|e| e.to_string());
+                let scan = begun.unwrap_or(0);
                 let (tx, out, network) = (self.tx.clone(), self.out.clone(), self.network.clone());
                 std::thread::spawn(move || {
                     let finish = run_scan(site, scan, *options, &stop, network.as_ref(), &tx, &out);
@@ -259,9 +279,7 @@ impl Keeper {
             }
             Cmd::SaveHosts(scan, hosts) => {
                 if let Err(e) = store.save_hosts(scan, &hosts) {
-                    if self.scan.replace(scan) != Some(scan) {
-                        return Err(e);
-                    }
+                    self.error.get_or_insert(e.to_string());
                 }
             }
             Cmd::Finish(f) => {
@@ -272,14 +290,13 @@ impl Keeper {
                 let saved = store
                     .save_hosts(f.scan, &f.hosts)
                     .and_then(|()| store.finish_scan(f.scan, status, now()));
-                let summary = saved.as_ref().ok().copied();
-                if summary.is_some() {
+                let saved = saved.map_err(|e| self.error.take().unwrap_or(e.to_string()));
+                if saved.is_ok() {
                     self.send_data(store, f.site)?;
                     self.send_sites(store)?;
                 }
                 let (site, end, seconds) = (f.site, f.end, f.seconds);
-                self.out.send(Msg::Ended { site, end, summary, seconds });
-                saved?;
+                self.out.send(Msg::Ended { site, end, saved, seconds });
             }
         }
         Ok(())
@@ -410,7 +427,6 @@ fn run_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bsip_core::mac::Mac;
     use bsip_core::net::Adapter;
     use bsip_core::probe::{Names, PingReply, Prober};
     use bsip_core::site::Range;
@@ -512,7 +528,7 @@ mod tests {
         }
         fn end(&self) -> (End, Option<Summary>) {
             self.wait(|m| match m {
-                Msg::Ended { end, summary, .. } => Some((end, summary)),
+                Msg::Ended { end, saved, .. } => Some((end, saved.ok())),
                 Msg::Failed(e) => panic!("{e}"),
                 _ => None,
             })
@@ -548,6 +564,24 @@ mod tests {
         let data = t.data();
         assert!(data.open.is_empty() && data.handled.len() == 5);
         assert!(data.devices.iter().all(|d| d.state == State::Approved));
+    }
+
+    #[test]
+    fn a_scan_that_cannot_be_saved_says_why() {
+        let t = Test::new("unsaved", false);
+        t.worker().scan(77, options(&[]));
+        let saved = t.wait(|m| if let Msg::Ended { saved, .. } = m { Some(saved) } else { None });
+        assert!(saved.unwrap_err().contains("FOREIGN KEY"), "there is no site 77");
+    }
+
+    #[test]
+    fn a_deleted_site_is_gone() {
+        let t = Test::new("delete", false);
+        let site = t.site();
+        t.worker().delete_site(site);
+        let left = t.wait(|m| if let Msg::Sites(s, _) = m { Some(s.len()) } else { None });
+        assert_eq!(left, 0);
+        assert_eq!(t.wait(|m| if let Msg::SiteDeleted(id) = m { Some(id) } else { None }), site);
     }
 
     #[test]

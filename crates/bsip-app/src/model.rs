@@ -138,10 +138,27 @@ pub fn block(ip: Ipv4Addr, targets: &[Ipv4Addr], rows: &[Row]) -> Vec<(Cell, Opt
     out
 }
 
-/// Addresses to scan that no known device uses.
+/// Addresses to scan that no known device uses. Both lists are sorted by address.
 pub fn free_addresses(targets: &[Ipv4Addr], rows: &[Row]) -> usize {
-    let used: HashSet<_> = rows.iter().map(|r| r.ip).collect();
-    targets.iter().filter(|ip| !used.contains(ip)).count()
+    let mut used: Vec<_> = rows.iter().map(|r| r.ip).collect();
+    used.dedup();
+    targets.len() - used.iter().filter(|ip| targets.binary_search(ip).is_ok()).count()
+}
+
+/// The first address of the block of 256 that the map shows for `ip`.
+pub fn base(ip: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) & 0xFFFF_FF00)
+}
+
+/// Every block of 256 that has addresses to scan.
+pub fn blocks(targets: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
+    let mut out = vec![];
+    let mut rest = targets;
+    while let Some(first) = rest.first().map(|ip| base(*ip)) {
+        out.push(first);
+        rest = &rest[rest.partition_point(|ip| base(*ip) <= first)..];
+    }
+    out
 }
 
 #[cfg(test)]
@@ -224,6 +241,10 @@ mod tests {
         assert_eq!(map[7].0, Cell::Offline);
         assert_eq!(map[205].0, Cell::Outside);
         assert_eq!(free_addresses(&targets, &rows), 254 - 11 - 2);
+        let many = parse_targets("10.0.0.0/23, 192.168.1.5", "").unwrap();
+        let expected = [[10, 0, 0, 0], [10, 0, 1, 0], [192, 168, 1, 0]];
+        assert_eq!(blocks(&many), expected.map(Ipv4Addr::from));
+        assert!(blocks(&[]).is_empty());
         let other = block(Ipv4Addr::new(10, 0, 0, 1), &targets, &rows);
         assert!(other.iter().all(|c| *c == (Cell::Outside, None)));
     }
