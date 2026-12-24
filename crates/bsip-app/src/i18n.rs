@@ -58,6 +58,21 @@ pub fn date(time: i64) -> String {
     local(time).format("%d/%m/%Y").to_string()
 }
 
+/// `2026-12-24`, for the names of files.
+pub fn iso_date(time: i64) -> String {
+    local(time).format("%Y-%m-%d").to_string()
+}
+
+/// A day as the user types it, `24/12/2026`.
+pub fn read_date(text: &str) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(text.trim(), "%d/%m/%Y").ok()
+}
+
+/// How many days are left until a typed day; less than 0 when it is over.
+pub fn days_until(text: &str, now: i64) -> Option<i64> {
+    Some((read_date(text)? - local(now).date_naive()).num_days())
+}
+
 /// `24/12/2026 09:42`, for lists and files.
 pub fn date_time(time: i64) -> String {
     local(time).format("%d/%m/%Y %H:%M").to_string()
@@ -103,5 +118,8 @@ mod tests {
         assert_eq!(when(at(23, 23, 59), now), "Hôm qua 23:59");
         assert_eq!(when(at(22, 23, 59), now), "22/12/2026");
         assert_eq!(when_short(at(1, 8, 0), now), "01/12/26");
+        assert_eq!(days_until("12/03/2027", now), Some(78));
+        assert_eq!(days_until("23/12/2026", now), Some(-1));
+        assert_eq!(days_until("31/02/2027", now), None);
     }
 }

@@ -35,6 +35,11 @@ pub struct Settings {
     pub tcp_timeout_ms: u32,
     pub delete_old_scans: bool,
     pub keep_days: u32,
+    /// The customer profiles lock after this time without the user, and with Windows.
+    pub lock_minutes: u32,
+    pub lock_with_windows: bool,
+    /// How long a copied password stays in the clipboard.
+    pub clip_seconds: u32,
     /// The site that was open last.
     pub site: i64,
 }
@@ -55,6 +60,9 @@ impl Default for Settings {
             tcp_timeout_ms: 500,
             delete_old_scans: true,
             keep_days: 365,
+            lock_minutes: 5,
+            lock_with_windows: true,
+            clip_seconds: 30,
             site: 0,
         }
     }
@@ -89,6 +97,7 @@ impl Settings {
         flag("tcp_fallback", &mut s.tcp_fallback);
         flag("identify", &mut s.identify);
         flag("delete_old_scans", &mut s.delete_old_scans);
+        flag("lock_with_windows", &mut s.lock_with_windows);
         let number = |key: &str, min: u32, max: u32, target: &mut u32| {
             if let Some(n) = read(key).and_then(|text| text.parse::<u32>().ok()) {
                 *target = n.clamp(min, max);
@@ -99,6 +108,8 @@ impl Settings {
         number("per_host", 1, 32, &mut s.per_host);
         number("tcp_timeout_ms", 100, 5_000, &mut s.tcp_timeout_ms);
         number("keep_days", 1, 9_999, &mut s.keep_days);
+        number("lock_minutes", 1, 60, &mut s.lock_minutes);
+        number("clip_seconds", 10, 120, &mut s.clip_seconds);
         pick(&THEMES, &read("theme").unwrap_or_default(), &mut s.theme);
         pick(&PORTS, &read("ports").unwrap_or_default(), &mut s.ports);
         s.custom_ports = read("custom_ports").unwrap_or_default();
@@ -122,6 +133,9 @@ impl Settings {
             ("tcp_timeout_ms", self.tcp_timeout_ms.to_string()),
             ("delete_old_scans", flag(self.delete_old_scans)),
             ("keep_days", self.keep_days.to_string()),
+            ("lock_minutes", self.lock_minutes.to_string()),
+            ("lock_with_windows", flag(self.lock_with_windows)),
+            ("clip_seconds", self.clip_seconds.to_string()),
             ("site", self.site.to_string()),
         ]
     }
@@ -170,6 +184,9 @@ mod tests {
             tcp_timeout_ms: 900,
             delete_old_scans: false,
             keep_days: 30,
+            lock_minutes: 15,
+            lock_with_windows: false,
+            clip_seconds: 60,
             site: 7,
         };
         let saved: HashMap<_, _> = s.save().into_iter().collect();

@@ -48,6 +48,9 @@ impl Code for Secret {
     fn take(input: &mut &[u8]) -> Result<Self, Damaged> {
         String::take(input).map(Self)
     }
+    fn wipe(&mut self) {
+        self.0.zeroize();
+    }
 }
 
 /// A number that no other part has, so that a part can be found again after it was renamed.
@@ -233,6 +236,21 @@ impl Customer {
         Self { id: new_id(), name: name.into(), ..Self::default() }
     }
 
+    /// Whether both say the same, apart from their history.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        let plain = |c: &Self| {
+            let mut c = c.clone();
+            (c.changed, c.history) = (0, vec![]);
+            c.profiles.iter_mut().for_each(|p| p.history.clear());
+            c
+        };
+        plain(self) == plain(other)
+    }
+
+    pub fn profile_mut(&mut self, id: u64) -> Option<&mut Profile> {
+        self.profiles.iter_mut().find(|p| p.id == id)
+    }
+
     pub fn profile(&self, id: u64) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.id == id)
     }
@@ -263,6 +281,10 @@ mod tests {
         profile.items.push(Item { name: "GW".into(), accounts: vec![account], ..Item::default() });
         profile.network.wifi.push(Wifi { name: "Mẫu".into(), ..Wifi::default() });
         customer.profiles.push(profile);
-        assert_eq!(Customer::from_bytes(&customer.to_bytes()), Ok(customer));
+        assert_eq!(Customer::from_bytes(&customer.to_bytes()), Ok(customer.clone()));
+        customer.wipe();
+        let item = &customer.profiles[0].items[0];
+        let left = [&customer.name, &customer.profiles[0].name, &item.name];
+        assert!(left.iter().all(|t| t.is_empty()) && item.accounts[0].password.is_empty());
     }
 }

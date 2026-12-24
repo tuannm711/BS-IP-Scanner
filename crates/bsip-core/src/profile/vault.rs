@@ -168,6 +168,7 @@ fn derive(password: &str, salt: &[u8], cost: &Cost) -> Result<Zeroizing<[u8; KEY
     }
     let params = Params::new(cost.kib, cost.passes, 1, Some(KEY));
     let params = params.map_err(|_| VaultError::Damaged)?;
+    let password = crate::win::composed(password);
     let mut memory = vec![Block::default(); params.block_count()];
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0; KEY]);
@@ -360,6 +361,13 @@ mod tests {
         let new = vault.new_recovery(&mut header, QUICK).unwrap();
         assert!(Vault::recover(&header, &recovery).is_err());
         assert!(Vault::recover(&header, &new).is_ok());
+    }
+
+    #[test]
+    fn the_same_letters_typed_in_another_way_open_it() {
+        let (header, ..) = Vault::create("m\u{1EAD}t kh\u{1EA9}u", QUICK).unwrap();
+        assert!(Vault::open(&header, "ma\u{0323}\u{0302}t kha\u{0302}\u{0309}u").is_ok());
+        assert!(Vault::open(&header, "mat khau").is_err());
     }
 
     #[test]

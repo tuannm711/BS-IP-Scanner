@@ -381,6 +381,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "windows-sys 0.59.0",
+ "zeroize",
 ]
 
 [[package]]

@@ -18,7 +18,11 @@ use std::path::PathBuf;
 
 /// A card in the middle, with everything behind it darkened. True when the user presses Escape
 /// or clicks beside it.
-fn modal(ctx: &egui::Context, id: &'static str, add: impl FnOnce(&mut Ui)) -> bool {
+pub(in crate::screens) fn modal(
+    ctx: &egui::Context,
+    id: &'static str,
+    add: impl FnOnce(&mut Ui),
+) -> bool {
     let p = pal();
     let frame = Frame::new()
         .fill(p.surface)
@@ -35,7 +39,12 @@ fn modal(ctx: &egui::Context, id: &'static str, add: impl FnOnce(&mut Ui)) -> bo
     response.should_close()
 }
 
-fn head(ui: &mut Ui, icon: icons::Icon, colors: (Color32, Color32), title: &str) {
+pub(in crate::screens) fn head(
+    ui: &mut Ui,
+    icon: icons::Icon,
+    colors: (Color32, Color32),
+    title: &str,
+) {
     ui.horizontal(|ui| {
         let (tile, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
         theme::icon_tile(ui.painter(), tile, icon, colors);
@@ -45,16 +54,23 @@ fn head(ui: &mut Ui, icon: icons::Icon, colors: (Color32, Color32), title: &str)
     });
 }
 
-fn violet() -> (Color32, Color32) {
+pub(in crate::screens) fn violet() -> (Color32, Color32) {
     (pal().accent_soft, pal().accent)
 }
 
-fn say(ui: &mut Ui, text: &str) {
+pub(in crate::screens) fn say(ui: &mut Ui, text: &str) {
     theme::label(ui, text, theme::regular(13.5), pal().text2);
 }
 
 /// A field with its name above. The first one of a dialog gets the keyboard.
-fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, width: f32, code: bool) {
+pub(in crate::screens) fn field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    code: bool,
+) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         theme::field_label(ui, label);
@@ -66,7 +82,7 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, width: f32, c
     });
 }
 
-struct Action<'a> {
+pub(in crate::screens) struct Action<'a> {
     kind: Kind,
     label: &'a str,
     icon: Option<icons::Icon>,
@@ -75,7 +91,7 @@ struct Action<'a> {
     enabled: bool,
 }
 
-fn action(kind: Kind, label: &str, fill: bool) -> Action<'_> {
+pub(in crate::screens) fn action(kind: Kind, label: &str, fill: bool) -> Action<'_> {
     Action { kind, label, icon: None, fill, enabled: true }
 }
 
@@ -87,16 +103,16 @@ impl<'a> Action<'a> {
             None => button,
         }
     }
-    fn icon(self, icon: icons::Icon) -> Self {
+    pub(in crate::screens) fn icon(self, icon: icons::Icon) -> Self {
         Self { icon: Some(icon), ..self }
     }
-    fn enabled(self, enabled: bool) -> Self {
+    pub(in crate::screens) fn enabled(self, enabled: bool) -> Self {
         Self { enabled, ..self }
     }
 }
 
 /// The buttons at the bottom. Enter means the last one when that is the primary one.
-fn actions(ui: &mut Ui, list: &[Action]) -> Option<usize> {
+pub(in crate::screens) fn actions(ui: &mut Ui, list: &[Action]) -> Option<usize> {
     let widths: Vec<_> = list.iter().map(|a| a.button().natural_width(ui)).collect();
     let fixed: f32 = list.iter().zip(&widths).filter(|(a, _)| !a.fill).map(|(_, w)| w).sum();
     let fills = list.iter().filter(|a| a.fill).count().max(1) as f32;
@@ -116,7 +132,7 @@ fn actions(ui: &mut Ui, list: &[Action]) -> Option<usize> {
     clicked.or(enter.then(|| list.len() - 1))
 }
 
-fn problem(ui: &mut Ui, text: &str) {
+pub(in crate::screens) fn problem(ui: &mut Ui, text: &str) {
     super::scan::hint_box(ui, Tone::Bad, Some(icons::ERROR), text);
 }
 

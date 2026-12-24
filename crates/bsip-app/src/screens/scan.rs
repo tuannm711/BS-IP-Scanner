@@ -696,7 +696,10 @@ impl App {
         let buttons = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 72.0), inner.max);
         inner.max.y = buttons.top() - 10.0;
         let site = self.site().cloned();
-        theme::page(ui, inner, "details", |ui| facts(ui, &row, site.as_ref()));
+        theme::page(ui, inner, "details", |ui| {
+            facts(ui, &row, site.as_ref());
+            self.device_profile(ui, &row);
+        });
 
         let half = (buttons.width() - 8.0) / 2.0;
         let mut target = None;

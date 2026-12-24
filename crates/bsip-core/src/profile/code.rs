@@ -2,6 +2,8 @@
 //! skips fields it does not know and gives a default to those that are missing. **Fields are only
 //! ever added at the end of a record.**
 
+use zeroize::Zeroize;
+
 /// The bytes are not what they should be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Damaged;
@@ -9,6 +11,9 @@ pub struct Damaged;
 pub trait Code: Sized {
     fn put(&self, out: &mut Vec<u8>);
     fn take(input: &mut &[u8]) -> Result<Self, Damaged>;
+
+    /// Overwrites the texts. Numbers say too little to be worth it.
+    fn wipe(&mut self) {}
 
     fn to_bytes(&self) -> Vec<u8> {
         let mut out = vec![];
@@ -105,6 +110,9 @@ impl Code for String {
         let bytes = take_field(input)?;
         std::str::from_utf8(bytes).map(str::to_string).map_err(|_| Damaged)
     }
+    fn wipe(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl<const N: usize> Code for [u8; N] {
@@ -125,6 +133,9 @@ impl<T: Code> Code for Vec<T> {
         // The number is not trusted for reserving memory.
         (0..take_length(input)?).map(|_| T::from_bytes(take_field(input)?)).collect()
     }
+    fn wipe(&mut self) {
+        self.iter_mut().for_each(Code::wipe);
+    }
 }
 
 impl<T: Code> Code for Option<T> {
@@ -136,6 +147,9 @@ impl<T: Code> Code for Option<T> {
     }
     fn take(input: &mut &[u8]) -> Result<Self, Damaged> {
         bool::take(input)?.then(|| T::take(input)).transpose()
+    }
+    fn wipe(&mut self) {
+        self.iter_mut().for_each(Code::wipe);
     }
 }
 
@@ -166,6 +180,9 @@ macro_rules! record {
                     take_field(input)?;
                 }
                 Ok(record)
+            }
+            fn wipe(&mut self) {
+                $($crate::profile::code::Code::wipe(&mut self.$field);)*
             }
         }
     };

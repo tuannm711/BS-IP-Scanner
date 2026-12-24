@@ -2,6 +2,9 @@
 
 mod ask;
 mod http;
+mod letters;
+
+pub use letters::composed;
 
 use crate::identify::{Clue, Question, Told};
 use crate::mac::Mac;

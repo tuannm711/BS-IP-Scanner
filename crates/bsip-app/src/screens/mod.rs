@@ -6,6 +6,7 @@ pub mod compare;
 pub mod devices;
 pub mod dialogs;
 pub mod menu;
+pub mod profiles;
 pub mod scan;
 pub mod settings;
 pub mod sites;

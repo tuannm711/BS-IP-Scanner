@@ -37,8 +37,13 @@ fn web_address(ip: Ipv4Addr, port: u16) -> String {
 }
 
 pub fn web(ip: Ipv4Addr, port: u16) {
+    page(&web_address(ip, port));
+}
+
+/// `url` comes from [`web_address`] or [`typed_web`].
+pub fn page(url: &str) {
     let handler = "url.dll,FileProtocolHandler";
-    start(windows("System32\\rundll32.exe").args([handler, &web_address(ip, port)]));
+    start(windows("System32\\rundll32.exe").args([handler, url]));
 }
 
 pub fn remote_desktop(ip: Ipv4Addr) {
@@ -54,6 +59,25 @@ pub fn ssh(ip: Ipv4Addr) {
 
 pub fn shared_folders(ip: Ipv4Addr) {
     start(windows("explorer.exe").arg(format!("\\\\{ip}")));
+}
+
+/// The address of a web page that the user typed, or nothing when it is something else: Windows
+/// would also start programs with it.
+pub fn typed_web(text: &str) -> Option<String> {
+    let text = text.trim();
+    let rest = text.strip_prefix("https://").or(text.strip_prefix("http://"));
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "-._~:/?=&%#[]@+,".contains(c);
+    let host = rest.unwrap_or(text);
+    if host.is_empty() || !host.chars().all(allowed) || !host.starts_with(|c: char| c != '/') {
+        return None;
+    }
+    // Something like `mailto:` or `file:` instead of a host with a port.
+    let other = host.split('/').next().and_then(|h| h.rsplit_once(':'));
+    let is_port = |p: &str| p.parse::<u16>().is_ok() || p.ends_with(']');
+    if rest.is_none() && other.is_some_and(|(_, port)| !is_port(port)) {
+        return None;
+    }
+    Some(if rest.is_some() { text.into() } else { format!("https://{text}") })
 }
 
 pub fn folder(path: &Path) {
@@ -72,5 +96,15 @@ mod tests {
         assert_eq!(address(&[80, 8443]).as_deref(), Some("https://10.0.0.5:8443/"));
         assert_eq!(address(&[8080]).as_deref(), Some("http://10.0.0.5:8080/"));
         assert_eq!(address(&[22, 9100]), None);
+    }
+
+    #[test]
+    fn only_web_pages_are_opened_from_typed_text() {
+        let page = |text: &str| typed_web(text);
+        assert_eq!(page(" https://192.168.1.1 ").as_deref(), Some("https://192.168.1.1"));
+        assert_eq!(page("192.168.1.1:8443").as_deref(), Some("https://192.168.1.1:8443"));
+        assert_eq!(page("http://nvr.example/a?b=1").as_deref(), Some("http://nvr.example/a?b=1"));
+        let bad = ["", "calc.exe & x", "file:///C:/a.exe", "\\\\pc\\x", "C:\\a.exe", "mailto:a"];
+        assert!(bad.iter().all(|text| page(text).is_none()));
     }
 }

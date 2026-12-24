@@ -3,11 +3,17 @@
 //! photographed from outside.
 
 use crate::app::{App, Screen};
+use crate::book::Ask;
+use crate::screens::profiles::asks::{self, Question};
+use crate::screens::profiles::{Act, Tab};
 use crate::settings::Theme;
+use crate::sheet::Parts;
 use crate::worker::End;
+use bsip_core::profile::vault::{Cost, Vault};
 use eframe::egui::{self, Event, PointerButton, ViewportCommand};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub struct Plan {
     folder: PathBuf,
@@ -57,6 +63,10 @@ impl App {
             "sites" => self.go(Screen::Sites),
             "settings" => self.go(Screen::Settings),
             "start" => self.go(Screen::Start),
+            "profiles" => self.go(Screen::Profiles),
+            "ask" | "tab" | "find" | "item" | "locks" | "edit" => self.profile_step(name, value),
+            "unlock" => self.worker.ask(Ask::Unlock(crate::demo::PASSWORD.into())),
+            "lock" => self.perform(ctx, vec![Act::Lock]),
             "dark" => self.settings.theme = Theme::Dark,
             "light" => self.settings.theme = Theme::Light,
             "en" => self.settings.english = true,
@@ -101,6 +111,67 @@ impl App {
             _ => {}
         }
         vec![]
+    }
+
+    /// Steps inside the open profiles.
+    fn profile_step(&mut self, name: &str, value: &str) {
+        let shared = self.book.clone();
+        let mut book = shared.lock();
+        if name == "locks" {
+            let ago = book.idle.saturating_sub(Duration::from_secs(value.parse().unwrap_or(20)));
+            return book.used(Instant::now() - ago);
+        }
+        let Some(open) = &mut book.open else { return };
+        let Some((customer, profile)) = open.ui.chosen else { return };
+        let saved = open.customer(customer).cloned();
+        let Some((saved, one)) = saved.and_then(|c| Some((c.clone(), c.profile(profile)?.clone())))
+        else {
+            return;
+        };
+        let parts = Parts::default();
+        let question = match (name, value) {
+            ("tab", _) => {
+                let all = [Tab::Overview, Tab::Internet, Tab::Items, Tab::Network, Tab::Files];
+                let at: usize = value.parse().unwrap_or(0);
+                open.ui.tab = all.get(at).copied().unwrap_or(Tab::History);
+                return;
+            }
+            ("find", _) => return open.ui.search = value.into(),
+            ("edit", _) => return open.edit = Some(saved),
+            ("item", _) => {
+                let item = one.items.iter().find(|i| i.name == value);
+                return open.ui.item = item.map_or(0, |i| i.id);
+            }
+            (_, "key") => {
+                let made = Vault::create("a password to look at", Cost { kib: 8, passes: 1 });
+                let Ok((_, _, key)) = made else { return };
+                Question::Key { key, kept: false }
+            }
+            (_, "password") => Question::Password,
+            (_, "newkey") => Question::NewKey,
+            (_, "customer") => asks::new_customer(&self.sites, &open.customers, None),
+            (_, "item") => asks::new_item(self.rows.iter().find(|r| r.ip.octets()[3] == 88)),
+            (_, "delete") => Question::Delete { customer, profile },
+            (_, "file") => {
+                let Some(f) = one.files.first() else { return };
+                Question::DeleteFile { profile, file: f.id, name: f.name.clone() }
+            }
+            (_, "sheet") => Question::Sheet { parts, allowed: false },
+            (_, "preview") => Question::Sheet { parts, allowed: true },
+            (_, "backup") => asks::backup(),
+            (_, "draft") => Question::Draft(Box::new(saved)),
+            _ => {
+                // A backup of the profiles, opened again.
+                drop(book);
+                let path = std::env::temp_dir().join("bsip-picture.bsip");
+                let to = path.clone();
+                let ask = Ask::Backup { customer: None, files: false, path: to, replace: true };
+                self.worker.ask(ask);
+                self.worker.ask(Ask::ReadBackup(path));
+                return;
+            }
+        };
+        open.ui.ask(question);
     }
 
     pub fn drive_shots(&mut self, ctx: &egui::Context) {

@@ -1,9 +1,10 @@
 //! The state of the window and what is around the screens: sidebar, top bar, messages.
 
+use crate::book::Shared;
 use crate::i18n::{self, now, tr};
 use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection, Network};
-use crate::screens::{compare, devices, dialogs, scan, sites, start, tools};
+use crate::screens::{compare, devices, dialogs, profiles, scan, sites, start, tools};
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
 use crate::worker::{End, Live, Msg, SiteData, Worker};
@@ -29,6 +30,7 @@ pub enum Screen {
     Devices,
     Changes,
     Tools,
+    Profiles,
     Sites,
     Settings,
     /// Create a site. Shown first when there is none.
@@ -87,12 +89,14 @@ pub enum Then {
     Device(Option<i64>),
     /// Go to the Devices screen and choose this one.
     Show(i64),
+    /// Open a customer profile.
+    Profile(profiles::Goal),
     /// Go to the tools and measure the way to this address.
     Ping(Ipv4Addr),
     Close,
 }
 
-struct Toast {
+pub struct Toast {
     text: String,
     tone: Tone,
     until: Instant,
@@ -121,13 +125,16 @@ pub struct App {
     pub rows: Vec<Row>,
     rows_old: bool,
     pub dialog: Option<Dialog>,
-    toast: Option<Toast>,
+    pub toast: Option<Toast>,
     pub scan_ui: scan::ScanUi,
     pub devices_ui: devices::DevicesUi,
     pub sites_ui: sites::SitesUi,
     pub start_ui: start::StartUi,
     pub compare_ui: compare::CompareUi,
     pub tools_ui: tools::ToolsUi,
+    /// The customer profiles. Never hold it while calling something that also needs it.
+    pub book: Shared,
+    pub profiles_ui: profiles::ProfilesUi,
     /// The dialog for a file, with this window as its owner.
     pub files: rfd::FileDialog,
     pub exporting: bool,
@@ -202,6 +209,8 @@ impl App {
             start_ui: Default::default(),
             compare_ui: Default::default(),
             tools_ui: Default::default(),
+            book: opened.book,
+            profiles_ui: Default::default(),
             files: rfd::FileDialog::new(),
             exporting: false,
             looks: None,
@@ -337,6 +346,7 @@ impl App {
                     self.compare_ui.done = Some(((before, after), changes));
                 }
                 Msg::Measured(news) => self.measured(news),
+                Msg::Book(news) => self.book_news(news),
                 Msg::Exported(answer) => self.exported(answer),
                 Msg::Connections(answer) => self.got_connections(answer),
                 Msg::Live(live) => self.got_live(live),
@@ -447,6 +457,9 @@ impl App {
 
     /// What is changed but not saved: its name, and why it cannot be saved as it is.
     pub fn unsaved(&self) -> Option<(String, Option<&'static str>)> {
+        if let Some(customer) = self.book.lock().open.as_ref().and_then(|o| o.unsaved()) {
+            return Some((customer.name.clone(), profiles::wrong(customer)));
+        }
         if let Some((id, form)) = &self.devices_ui.form {
             let device = self.data.devices.iter().find(|d| d.id == *id)?;
             let name = device.name().map_or(device.ip.to_string(), str::to_string);
@@ -458,6 +471,7 @@ impl App {
     }
 
     pub fn save_edits(&mut self) {
+        self.save_profile();
         if let Some((id, Ok(details))) = self.devices_ui.form.take().map(|(i, f)| (i, f.read())) {
             self.worker.save_details(self.settings.site, id, details.clone());
             // The table shows the new name at once; the answer of the worker says the same.
@@ -475,6 +489,9 @@ impl App {
     pub fn discard_edits(&mut self) {
         self.devices_ui.form = None;
         self.sites_ui.draft = None;
+        if let Some(open) = &mut self.book.lock().open {
+            open.edit = None;
+        }
     }
 
     /// The open site as it is being edited.
@@ -515,6 +532,10 @@ impl App {
                 self.devices_ui.selected = Some(id);
                 self.devices_ui.filter = Default::default();
                 self.devices_ui.search.clear();
+            }
+            Then::Profile(goal) => {
+                self.go(Screen::Profiles);
+                self.show_profile(goal);
             }
             Then::Ping(ip) => {
                 self.go(Screen::Tools);
@@ -592,6 +613,7 @@ impl App {
         }
         self.sync_settings(ctx);
         self.refresh_rows();
+        let had_question = self.keep_book(ctx);
         if self.running.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -604,6 +626,7 @@ impl App {
             Screen::Devices => self.devices_screen(ui),
             Screen::Changes => self.changes_screen(ui),
             Screen::Tools => self.tools_screen(ui),
+            Screen::Profiles => self.profiles_screen(ui),
             Screen::Sites => self.sites_screen(ui),
             Screen::Settings => self.settings_screen(ui),
             Screen::Start => self.start_screen(ui),
@@ -614,12 +637,15 @@ impl App {
             dialogs::show(self, ctx);
         } else if self.dialog.is_some() {
             ctx.request_repaint();
+        } else if had_question {
+            self.show_question(ctx);
         }
         if self.close_now {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.show_toast(ctx);
-        titlebar::controls(ctx, self.dialog.is_some());
+        self.show_notes(ctx);
+        titlebar::controls(ctx, self.dialog.is_some() || had_question);
         titlebar::resize_edges(ctx);
     }
 
@@ -662,6 +688,7 @@ impl App {
                 (S::Tools, icons::PULSE, Tile::Teal, tr("Công cụ", "Tools"), 0),
             ];
             let manage = [
+                (S::Profiles, icons::PROFILE, Tile::Green, tr("Hồ sơ", "Profiles"), 0),
                 (S::Sites, icons::PLACE, Tile::Pink, tr("Địa điểm", "Sites"), 0),
                 (S::Settings, icons::SETTINGS, Tile::Grey, tr("Cài đặt", "Settings"), 0),
             ];
@@ -669,7 +696,8 @@ impl App {
             let mut item = |ui: &mut Ui, (screen, icon, tile, label, count)| {
                 let on = self.screen == screen || screen == S::Sites && self.screen == S::Start;
                 // Without a site there is nothing to work with.
-                let usable = !self.sites.is_empty() || matches!(screen, S::Sites | S::Settings);
+                let always = matches!(screen, S::Profiles | S::Sites | S::Settings);
+                let usable = !self.sites.is_empty() || always;
                 ui.add_enabled_ui(usable, |ui| {
                     if theme::nav_item(ui, icon, tile, label, on, count).clicked() {
                         target = Some(screen);
@@ -843,17 +871,19 @@ impl eframe::App for App {
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
+    use crate::book::Ask;
     use crate::demo::Demo;
     use bsip_core::device::{Details, Device, State};
     use bsip_core::site::Range;
     use bsip_core::store::Store;
     use bsip_core::target::parse_targets;
 
-    const SCREENS: [Screen; 7] = [
+    const SCREENS: [Screen; 8] = [
         Screen::Scan,
         Screen::Devices,
         Screen::Changes,
         Screen::Tools,
+        Screen::Profiles,
         Screen::Sites,
         Screen::Settings,
         Screen::Start,
@@ -1104,6 +1134,155 @@ mod tests {
         t.app().identify_again(&HashSet::new());
         assert!(t.app().wanted.is_none());
         assert!(has(&mut t, "The chosen devices are offline."));
+    }
+
+    const MASTER: &str = "a sentence for tests";
+    const HIDDEN: &str = "sample-password-1";
+
+    /// An office with one open profile. All its texts are English.
+    fn with_profile(name: &str) -> Test {
+        use bsip_core::profile::{Account, Contact, Customer, Internet, Item, Profile, Wifi};
+        let mut t = Test::new(name, false);
+        t.wait(|a| a.connections.is_some() && a.data.site != 0);
+        t.app().go(Screen::Profiles);
+        t.app().worker.ask(Ask::Create(MASTER.into()));
+        t.wait(|a| a.book.lock().open.as_ref().is_some_and(|o| o.ui.ask.is_some()));
+        assert!(t.frame().iter().any(|x| x == "Keep the recovery key"));
+        t.app().book.lock().open.as_mut().unwrap().ui.ask = None;
+
+        let mut one = Profile::new(t.app().sites[0].key, "Office");
+        let password = || HIDDEN.into();
+        let account = Account { id: 5, user: "admin".into(), password: password(), pinned: true,
+            ..Account::default() };
+        one.items = vec![Item { id: 4, name: "Router".into(), address: "192.168.1.1".into(),
+            linked: true, accounts: vec![account], ..Item::default() }];
+        one.network.wifi =
+            vec![Wifi { id: 3, name: "Guests".into(), password: password(), ..Wifi::default() }];
+        one.lines = vec![Internet { id: 2, provider: "Provider".into(), password: password(),
+            ..Internet::default() }];
+        let mut customer = Customer::new("Sample Ltd");
+        customer.contacts = vec![Contact { id: 1, name: "Pat".into(), ..Contact::default() }];
+        customer.profiles = vec![one];
+        let vault = t.app().book.lock().open.as_ref().unwrap().vault.clone();
+        t.app().worker.ask(Ask::Save(vault, Box::new(customer), Default::default()));
+        t.wait(|a| !a.book.lock().open.as_ref().unwrap().customers.is_empty());
+        let site = t.app().settings.site;
+        t.app().show_profile(profiles::Goal::Site(site));
+        t.frame();
+        t
+    }
+
+    fn with_open<T>(t: &mut Test, use_it: impl FnOnce(&mut crate::book::Open) -> T) -> T {
+        use_it(t.app().book.lock().open.as_mut().expect("the profiles are open"))
+    }
+
+    #[test]
+    fn profiles_are_english_and_hide_passwords() {
+        use profiles::Tab;
+        let mut t = with_profile("profile");
+        let tabs =
+            [Tab::Overview, Tab::Internet, Tab::Items, Tab::Network, Tab::Files, Tab::History];
+        for editing in [false, true] {
+            with_open(&mut t, |o| o.edit = editing.then(|| o.customers[0].clone()));
+            for tab in tabs {
+                with_open(&mut t, |o| o.ui.tab = tab);
+                t.frame();
+                let texts = t.frame();
+                assert!(texts.iter().any(|x| x == "Sample Ltd"), "{tab:?}: {texts:?}");
+                for text in &texts {
+                    assert!(!vietnamese(text), "{tab:?} says {text}");
+                    assert!(!text.contains(HIDDEN), "{tab:?} shows a password");
+                }
+            }
+        }
+        assert!(t.app().unsaved().is_none(), "looking changes nothing");
+    }
+
+    #[test]
+    fn questions_about_profiles_can_be_read_and_left() {
+        use profiles::asks::{self, Question};
+        let mut t = with_profile("questions");
+        let (customer, profile) = with_open(&mut t, |o| o.ui.chosen.unwrap());
+        let sites = t.app().sites.clone();
+        let parts = crate::sheet::Parts::default();
+        let all = [
+            Question::Password,
+            Question::NewKey,
+            asks::new_customer(&sites, &[], None),
+            asks::new_item(None),
+            Question::Delete { customer, profile },
+            Question::DeleteFile { profile, file: 1, name: "a.txt".into() },
+            Question::Sheet { parts, allowed: false },
+            asks::backup(),
+        ];
+        let count = all.len();
+        for (i, question) in all.into_iter().enumerate() {
+            with_open(&mut t, |o| o.ui.ask(question));
+            t.frame();
+            let with = t.frame();
+            assert!(with.iter().all(|x| !vietnamese(x)), "{with:?}");
+            assert!(with_open(&mut t, |o| o.ui.ask.is_some()), "{i} of {count}");
+            let event = |pressed| egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            t.frame_with(vec![event(true), event(false)]);
+            assert!(with_open(&mut t, |o| o.ui.ask.is_none()), "Escape leaves it: {with:?}");
+        }
+        assert_eq!(with_open(&mut t, |o| o.customers.len()), 1, "nothing was done");
+        // The sheet with passwords is shown only after the master password.
+        with_open(&mut t, |o| o.ui.ask(Question::Sheet { parts, allowed: false }));
+        assert!(!t.frame().iter().any(|x| x.contains(HIDDEN)));
+        t.app().worker.ask(Ask::Check(MASTER.into()));
+        t.wait(|a| {
+            let book = a.book.lock();
+            let ask = book.open.as_ref().and_then(|o| o.ui.ask.as_ref());
+            matches!(ask, Some(Question::Preview { .. }))
+        });
+        t.frame();
+        let texts = t.frame();
+        assert!(texts.iter().any(|x| x.contains(HIDDEN)), "{texts:?}");
+    }
+
+    #[test]
+    fn locking_hides_the_customers_and_keeps_the_edit() {
+        use profiles::asks::Question;
+        let mut t = with_profile("lock");
+        with_open(&mut t, |o| {
+            let mut edit = o.customers[0].clone();
+            edit.address = "1 Sample Street".into();
+            o.edit = Some(edit);
+        });
+        t.app().attempt(Then::Go(Screen::Scan));
+        assert!(matches!(t.app().dialog, Some(Dialog::Unsaved { .. })));
+        t.app().dialog = None;
+        let ctx = t.ctx.clone();
+        t.app().perform(&ctx, vec![profiles::Act::Lock]);
+        for screen in SCREENS {
+            t.app().go(screen);
+            t.frame();
+            let texts = t.frame();
+            for text in ["Sample", "Pat", "Guests", HIDDEN] {
+                assert!(!texts.iter().any(|x| x.contains(text)), "{screen:?}: {text}");
+            }
+        }
+        t.app().go(Screen::Profiles);
+        t.app().worker.ask(Ask::Unlock(MASTER.into()));
+        t.wait(|a| a.book.lock().open.as_ref().is_some_and(|o| o.ui.ask.is_some()));
+        let draft = with_open(&mut t, |o| match o.ui.ask.take() {
+            Some(Question::Draft(draft)) => draft,
+            _ => panic!("the edit is offered again"),
+        });
+        let profile = draft.profiles[0].id;
+        let goal = profiles::Goal::Profile { customer: draft.id, profile };
+        t.app().perform(&ctx, vec![profiles::Act::Resume(draft, goal)]);
+        assert!(t.app().unsaved().is_some());
+        t.app().save_edits();
+        t.wait(|a| a.book.lock().open.as_ref().is_some_and(|o| o.edit.is_none()));
+        assert_eq!(with_open(&mut t, |o| o.customers[0].address.clone()), "1 Sample Street");
     }
 
     /// The made-up office with its three scans.

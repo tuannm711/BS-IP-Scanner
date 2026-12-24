@@ -140,6 +140,7 @@ pub enum Tile {
     Pink,
     Grey,
     Teal,
+    Green,
 }
 
 impl Tile {
@@ -151,6 +152,7 @@ impl Tile {
             Tile::Pink => ((0xFFE6EA, 0xE11D48), (0x43192D, 0xE85676)),
             Tile::Grey => ((0xEEF0F6, 0x5B6283), (0x26283A, 0x8489A2)),
             Tile::Teal => ((0xDDF7F1, 0x0F9488), (0x13343B, 0x3FB5AA)),
+            Tile::Green => ((0xDFF6E6, 0x15803D), (0x17362B, 0x4DBB74)),
         };
         let (bg, fg) = if pal().dark { dark } else { light };
         (hex(bg), hex(fg))
@@ -380,6 +382,19 @@ pub fn icon_tile(painter: &Painter, rect: Rect, ic: Icon, (bg, fg): (Color32, Co
 
 // Controls
 
+/// A small icon that can be clicked, such as "copy" at the end of a value.
+pub fn icon_button(ui: &mut Ui, center: Pos2, id: egui::Id, ic: Icon, hint: &str) -> Response {
+    let rect = Rect::from_center_size(center, vec2(24.0, 24.0));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, hint));
+    let hot = response.hovered() || response.has_focus();
+    if hot {
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), pal().hover);
+    }
+    icon(ui.painter(), ic, center, 16.0, if hot { pal().accent } else { pal().text2 });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,
@@ -480,6 +495,16 @@ pub fn input<'a>(value: &'a mut String, hint: &str, width: f32) -> egui::TextEdi
 /// A field for addresses and numbers.
 pub fn code_input<'a>(value: &'a mut String, hint: &str, width: f32) -> egui::TextEdit<'a> {
     input(value, hint, width).font(egui::TextStyle::Monospace)
+}
+
+/// The room around the text in a field for a password: an eye stands at the right.
+pub const SECRET_PAD: Margin = Margin { right: 34, ..FIELD_PAD };
+
+/// A field for a password, with room for an eye at its right end.
+pub fn secret_input<'a>(value: &'a mut String, width: f32, hide: bool) -> egui::TextEdit<'a> {
+    let font = if hide { egui::TextStyle::Body } else { egui::TextStyle::Monospace };
+    let field = input(value, "", width).margin(SECRET_PAD).password(hide).font(font);
+    field.desired_width(width - SECRET_PAD.sum().x)
 }
 
 /// A number the user types. It changes only when the text is a number in the range.
