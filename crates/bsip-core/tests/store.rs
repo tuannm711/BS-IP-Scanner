@@ -310,3 +310,13 @@ fn an_address_is_compared_with_its_last_user() {
     scan(&mut store, site, &[host(5, Some(6))], 300);
     assert_eq!(changed(&store), None, "nothing changed since the last scan");
 }
+
+#[test]
+fn the_folder_may_have_a_vietnamese_name() {
+    let dir = Folder::new("Dữ liệu của Tuấn");
+    let mut store = dir.open();
+    new_site(&mut store, "A");
+    drop(store);
+    assert!(dir.0.join("bs-ip-scanner.db").exists());
+    assert_eq!(dir.open().sites().unwrap().len(), 1);
+}

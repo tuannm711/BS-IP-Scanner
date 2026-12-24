@@ -37,7 +37,7 @@ pub struct Site {
 pub enum Presence {
     Here,
     Elsewhere,
-    /// The site or the current network has no known gateway MAC address.
+    /// The gateway MAC address is unknown, or it is one that other networks have as well.
     Unclear,
 }
 
@@ -70,8 +70,8 @@ impl Site {
     /// Compares the gateway of the network the computer is in with the one of the site.
     pub fn presence(&self, gateway_mac: Option<Mac>) -> Presence {
         match (self.gateway_mac, gateway_mac) {
-            (Some(own), Some(now)) if own == now => Presence::Here,
-            (Some(_), Some(_)) => Presence::Elsewhere,
+            (Some(own), Some(now)) if own != now => Presence::Elsewhere,
+            (Some(own), Some(_)) if !own.is_virtual_router() => Presence::Here,
             _ => Presence::Unclear,
         }
     }

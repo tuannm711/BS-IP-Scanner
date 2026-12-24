@@ -46,3 +46,18 @@ fn the_gateway_tells_the_site() {
     site.gateway_mac = None;
     assert_eq!(site.presence(Some(own)), Presence::Unclear);
 }
+
+#[test]
+fn a_virtual_router_address_does_not_tell_the_site() {
+    let (vrrp, glbp) = ("00:00:5E:00:01:01", "00:07:B4:00:01:01");
+    for shared in [vrrp, glbp, "00:00:0C:07:AC:01", "00:00:0C:9F:F0:01"] {
+        let mac: Mac = shared.parse().unwrap();
+        let site = Site { gateway_mac: Some(mac), ..Site::default() };
+        assert_eq!(site.presence(Some(mac)), Presence::Unclear, "{shared}");
+        let other = Some(Mac([0, 1, 2, 3, 4, 5]));
+        assert_eq!(site.presence(other), Presence::Elsewhere, "{shared}");
+    }
+    let cisco: Mac = "00:00:0C:12:34:56".parse().unwrap();
+    let site = Site { gateway_mac: Some(cisco), ..Site::default() };
+    assert_eq!(site.presence(Some(cisco)), Presence::Here);
+}
