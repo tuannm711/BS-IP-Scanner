@@ -1,7 +1,7 @@
 //! Scans and what they saw.
 
 use super::devices::{state, vlans};
-use super::{ip, mac, Result, Store};
+use super::{ip, mac, Owner, Result, Store};
 use crate::diff::Side;
 use crate::findings::{check, Before, Seen};
 use crate::identity::{Index, Match};
@@ -101,9 +101,16 @@ impl Store {
     ) -> Result<i64> {
         let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
         self.db.execute(
-            "INSERT INTO scan (site_id, started, status, targets, ports)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![site, now, Status::Running.code(), to_text(targets), ports.join(",")],
+            "INSERT INTO scan (site_id, started, status, targets, ports, by_service)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                site,
+                now,
+                Status::Running.code(),
+                to_text(targets),
+                ports.join(","),
+                self.owner == Owner::Service
+            ],
         )?;
         Ok(self.db.last_insert_rowid())
     }
@@ -243,8 +250,11 @@ impl Store {
     pub(super) fn finish_interrupted(&mut self) -> Result<()> {
         let running: Vec<(i64, i64)> = self
             .db
-            .prepare("SELECT id, started FROM scan WHERE status = 'running' ORDER BY id")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .prepare(
+                "SELECT id, started FROM scan WHERE status = 'running' AND by_service = ?1
+                 ORDER BY id",
+            )?
+            .query_map([self.owner == Owner::Service], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (scan, started) in running {
             self.finish_scan(scan, Status::Interrupted, started)?;
@@ -326,9 +336,17 @@ impl Store {
     pub fn picture(&self, site: i64) -> Result<Vec<Sighting>> {
         let mut out: BTreeMap<Ipv4Addr, Sighting> = BTreeMap::new();
         let mut placed = HashSet::new();
-        for scan in self.scans(site)?.into_iter().filter(|s| s.status != Status::Running) {
-            let time = scan.ended.unwrap_or(scan.started);
-            let hosts = self.scan_hosts(scan.id)?;
+        // Only the first few are needed, and there can be thousands.
+        let mut scans = self.db.prepare_cached(
+            "SELECT id, ifnull(ended, started), status, by_service AND ports = '' FROM scan
+             WHERE site_id = ?1 AND status <> 'running' ORDER BY started DESC, id DESC",
+        )?;
+        let mut scans = scans.query([site])?;
+        let mut without_ports = false;
+        while let Some(scan) = scans.next()? {
+            let (id, time, bare): (i64, i64, bool) = (scan.get(0)?, scan.get(1)?, scan.get(3)?);
+            let hosts = self.scan_hosts(id)?;
+            without_ports |= bare;
             // A device that moved is shown only where it was seen last. In one scan it may well
             // have two addresses.
             let new: Vec<_> = hosts
@@ -339,11 +357,36 @@ impl Store {
             placed.extend(new.iter().filter_map(|(_, d)| *d));
             let new = new.into_iter().map(|(host, device)| Sighting { host, device, time });
             out.extend(new.map(|s| (s.host.ip, s)));
-            if scan.status == Status::Complete {
+            if scan.get::<_, String>(2)? == Status::Complete.code() {
                 break;
             }
         }
-        Ok(out.into_values().collect())
+        let mut out: Vec<Sighting> = out.into_values().collect();
+        if without_ports {
+            self.add_known_ports(site, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// The service often only looks who is there. Then the ports of the last scan that tried some
+    /// are still the best that is known.
+    fn add_known_ports(&self, site: i64, picture: &mut [Sighting]) -> Result<()> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id FROM scan WHERE site_id = ?1 AND status = 'complete' AND ports <> ''
+             ORDER BY started DESC, id DESC LIMIT 1",
+        )?;
+        let Some(scan) = query.query_row([site], |r| r.get(0)).optional()? else { return Ok(()) };
+        let ports: HashMap<i64, Vec<u16>> = self
+            .scan_hosts(scan)?
+            .into_iter()
+            .filter_map(|(host, device)| Some((device?, host.open_ports)))
+            .collect();
+        for s in picture.iter_mut().filter(|s| s.host.open_ports.is_empty()) {
+            if let Some(known) = s.device.and_then(|d| ports.get(&d)) {
+                s.host.open_ports = known.clone();
+            }
+        }
+        Ok(())
     }
 
     /// Deletes scans that started before `time`. Devices and findings stay.
