@@ -3,8 +3,31 @@
 use super::{mac, maybe_ip, Result, Store};
 use crate::site::{Range, Site, Vlan};
 use rusqlite::params;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SiteNumbers {
+    pub devices: usize,
+    pub scans: usize,
+    /// When the last scan started.
+    pub last_scan: Option<i64>,
+}
 
 impl Store {
+    pub fn site_numbers(&self) -> Result<HashMap<i64, SiteNumbers>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id, (SELECT count(*) FROM device WHERE site_id = s.id),
+             (SELECT count(*) FROM scan WHERE site_id = s.id),
+             (SELECT max(started) FROM scan WHERE site_id = s.id) FROM site s",
+        )?;
+        let rows = query.query_map([], |r| {
+            let (devices, scans): (i64, i64) = (r.get(1)?, r.get(2)?);
+            let (devices, scans) = (devices as usize, scans as usize);
+            Ok((r.get(0)?, SiteNumbers { devices, scans, last_scan: r.get(3)? }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// All sites by name.
     pub fn sites(&self) -> Result<Vec<Site>> {
         let mut query = self.db.prepare_cached("SELECT * FROM site ORDER BY name, id")?;

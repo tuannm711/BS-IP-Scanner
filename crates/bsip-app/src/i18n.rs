@@ -1,0 +1,85 @@
+//! Texts in two languages, and how numbers and times are written.
+
+use chrono::{DateTime, Local, TimeZone};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ENGLISH: AtomicBool = AtomicBool::new(false);
+
+pub fn set_english(on: bool) {
+    ENGLISH.store(on, Ordering::Relaxed);
+}
+
+pub fn is_english() -> bool {
+    ENGLISH.load(Ordering::Relaxed)
+}
+
+/// The Vietnamese or the English text.
+pub fn tr<'a>(vi: &'a str, en: &'a str) -> &'a str {
+    if is_english() {
+        en
+    } else {
+        vi
+    }
+}
+
+/// [`tr`] for texts with values in them. Both are formatted; that is cheap enough.
+#[macro_export]
+macro_rules! trf {
+    ($vi:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::i18n::is_english() { format!($en $(, $arg)*) } else { format!($vi $(, $arg)*) }
+    };
+}
+
+pub fn now() -> i64 {
+    Local::now().timestamp()
+}
+
+fn local(time: i64) -> DateTime<Local> {
+    Local.timestamp_opt(time, 0).earliest().unwrap_or_default()
+}
+
+/// Days between the two dates, not periods of 24 hours.
+fn days_ago(time: i64, now: i64) -> i64 {
+    (local(now).date_naive() - local(time).date_naive()).num_days()
+}
+
+pub fn date(time: i64) -> String {
+    local(time).format("%d/%m/%Y").to_string()
+}
+
+pub fn clock(time: i64) -> String {
+    local(time).format("%H:%M").to_string()
+}
+
+/// `today 09:42`, `yesterday 18:05`, `14/12/2026`.
+pub fn when(time: i64, now: i64) -> String {
+    match days_ago(time, now) {
+        0 => trf!("Hôm nay {}", "Today {}", clock(time)),
+        1 => trf!("Hôm qua {}", "Yesterday {}", clock(time)),
+        _ => date(time),
+    }
+}
+
+/// The same in a few letters, for table cells.
+pub fn when_short(time: i64, now: i64) -> String {
+    match days_ago(time, now) {
+        0 => clock(time),
+        1 => tr("Hôm qua", "Yesterday").into(),
+        _ => local(time).format("%d/%m/%y").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_near_midnight() {
+        let at = |d, h, m| Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap().timestamp();
+        let now = at(24, 0, 10);
+        assert_eq!(when(at(24, 0, 5), now), "Hôm nay 00:05");
+        assert_eq!(when(at(23, 23, 59), now), "Hôm qua 23:59");
+        assert_eq!(when(at(22, 23, 59), now), "22/12/2026");
+        assert_eq!(when_short(at(1, 8, 0), now), "01/12/26");
+    }
+}

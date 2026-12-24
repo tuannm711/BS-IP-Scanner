@@ -1,0 +1,188 @@
+//! Drives the real app through steps and saves a picture after each. Only in debug builds:
+//! `BSIP_SHOTS="scan,devices,dark"` with `BSIP_SHOT_DIR`. A window with a graphics card cannot be
+//! photographed from outside.
+
+use crate::app::{App, Screen};
+use crate::settings::Theme;
+use crate::worker::End;
+use eframe::egui::{self, Event, PointerButton, ViewportCommand};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+pub struct Plan {
+    folder: PathBuf,
+    steps: VecDeque<String>,
+    number: usize,
+    /// Raw input to feed in, one batch per frame.
+    input: VecDeque<Vec<Event>>,
+    frames: u32,
+    asked: bool,
+}
+
+impl Plan {
+    pub fn from_env() -> Option<Self> {
+        let steps = std::env::var("BSIP_SHOTS").ok()?;
+        let folder = PathBuf::from(std::env::var("BSIP_SHOT_DIR").ok()?);
+        let _ = std::fs::create_dir_all(&folder);
+        let steps = steps.split(',').map(|s| s.trim().to_string()).collect();
+        Some(Self { folder, steps, number: 0, input: [].into(), frames: 0, asked: false })
+    }
+}
+
+impl App {
+    pub fn shot_input(&mut self, raw: &mut egui::RawInput) {
+        if let Some(events) = self.shots.as_mut().and_then(|plan| plan.input.pop_front()) {
+            raw.events.extend(events);
+        }
+    }
+
+    /// `click@700:300` and `type@text` go through the same way as real input.
+    fn step(&mut self, step: &str, ctx: &egui::Context) -> Vec<Vec<Event>> {
+        let (name, value) = step.split_once(['@', '=']).unwrap_or((step, ""));
+        let modifiers = egui::Modifiers::default();
+        match name {
+            "scan" => self.go(Screen::Scan),
+            "devices" => self.go(Screen::Devices),
+            "changes" => self.go(Screen::Changes),
+            "sites" => self.go(Screen::Sites),
+            "settings" => self.go(Screen::Settings),
+            "start" => self.go(Screen::Start),
+            "dark" => self.settings.theme = Theme::Dark,
+            "light" => self.settings.theme = Theme::Light,
+            "en" => self.settings.english = true,
+            "vi" => self.settings.english = false,
+            "name" => self.start_ui.name = value.into(),
+            "search" => self.scan_ui.search = value.into(),
+            "pick" => {
+                value.parse().into_iter().for_each(|ip| self.scan_ui.choose(ip));
+                let row = self.rows.iter().find(|r| Some(r.ip) == self.scan_ui.selected);
+                self.devices_ui.selected = row.and_then(|r| r.device);
+            }
+            "run" | "running" => self.scan_clicked(),
+            "targets" => self.scan_ui.targets = value.replace('+', ", "),
+            "close" => self.attempt(crate::app::Then::Close),
+            "lost" | "stopped" | "full" => {
+                let end = if name == "lost" { End::NetworkLost } else { End::Stopped };
+                if let Some(ended) = &mut self.ended {
+                    ended.end = end;
+                    if name == "full" {
+                        ended.saved = Err("database or disk is full".into());
+                    }
+                }
+            }
+            "size" => {
+                let size = value.split_once('x').and_then(|(w, h)| {
+                    Some(egui::vec2(w.parse().ok()?, h.parse().ok()?))
+                });
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.unwrap_or_default()));
+            }
+            "click" | "menu" => {
+                let (x, y) = value.split_once(':').unwrap_or(("0", "0"));
+                let pos = egui::pos2(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+                let button = match name {
+                    "menu" => PointerButton::Secondary,
+                    _ => PointerButton::Primary,
+                };
+                let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers };
+                let moved = Event::PointerMoved(pos);
+                return vec![vec![moved], vec![press(true)], vec![press(false)], vec![]];
+            }
+            "type" => return vec![vec![Event::Text(value.into())], vec![]],
+            _ => {}
+        }
+        vec![]
+    }
+
+    pub fn drive_shots(&mut self, ctx: &egui::Context) {
+        let Some(mut plan) = self.shots.take() else { return };
+        ctx.request_repaint();
+        let picture = ctx.input(|i| {
+            i.raw.events.iter().find_map(|e| match e {
+                Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = picture {
+            let name = plan.steps.pop_front().unwrap_or_default();
+            let name: String =
+                name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+            let file = plan.folder.join(format!("{:02}-{name}.png", plan.number));
+            let pixels: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+            let _ = write_png(&file, image.size[0], image.size[1], &pixels);
+            plan.number += 1;
+            (plan.frames, plan.asked) = (0, false);
+        }
+        let Some(step) = plan.steps.front().cloned() else {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        };
+        if plan.frames == 0 {
+            plan.input = self.step(&step, ctx).into();
+        }
+        plan.frames += 1;
+        // `running` is a picture in the middle of the scan, the others wait for its end.
+        let busy = match step.as_str() {
+            "running" => self.running.as_ref().is_none_or(|r| r.started.elapsed().as_secs() < 2),
+            "close" => false,
+            _ => self.running.is_some() || self.wanted.is_some(),
+        };
+        let ready = plan.frames > 20 && plan.input.is_empty();
+        if ready && !plan.asked && (!busy || plan.frames > 5_000) {
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));
+            plan.asked = true;
+        }
+        self.shots = Some(plan);
+    }
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// A PNG without compression, so no library is needed.
+fn write_png(path: &Path, width: usize, height: usize, rgba: &[u8]) -> std::io::Result<()> {
+    let mut raw = Vec::with_capacity((width * 4 + 1) * height);
+    for line in rgba.chunks_exact(width * 4) {
+        raw.push(0);
+        raw.extend_from_slice(line);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    let mut data = vec![0x78, 0x01];
+    let last = raw.len().div_ceil(65_535) - 1;
+    for (i, part) in raw.chunks(65_535).enumerate() {
+        let size = part.len() as u16;
+        data.push(u8::from(i == last));
+        data.extend(size.to_le_bytes());
+        data.extend((!size).to_le_bytes());
+        data.extend_from_slice(part);
+    }
+    data.extend(((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], body: &[u8]| {
+        out.extend((body.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        let crc = crc32(&out[start..]);
+        out.extend(crc.to_be_bytes());
+    };
+    let mut head = Vec::new();
+    head.extend((width as u32).to_be_bytes());
+    head.extend((height as u32).to_be_bytes());
+    head.extend([8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &head);
+    chunk(b"IDAT", &data);
+    chunk(b"IEND", &[]);
+    std::fs::write(path, out)
+}

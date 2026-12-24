@@ -1,0 +1,22 @@
+[package]
+name = "bsip-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "BSIPScanner"
+path = "src/main.rs"
+
+[dependencies]
+bsip-core = { path = "../bsip-core" }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }

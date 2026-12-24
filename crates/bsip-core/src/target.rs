@@ -108,6 +108,11 @@ pub fn to_text(addresses: &[Ipv4Addr]) -> String {
     texts.collect::<Vec<_>>().join(",")
 }
 
+/// Is this one subnet, range or address? For VLANs, whose addresses are never listed.
+pub fn is_block(text: &str) -> bool {
+    bounds(text.trim()).is_ok()
+}
+
 /// Sorted ports from text such as `80, 443, 8000-8010`. Empty text gives no ports.
 pub fn parse_ports(text: &str) -> Result<Vec<u16>, TargetError> {
     let mut all = BTreeSet::new();

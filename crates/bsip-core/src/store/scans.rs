@@ -8,7 +8,7 @@ use crate::probe::{Names, PingReply};
 use crate::scan::Host;
 use crate::target::{parse_ports, parse_targets, to_text};
 use rusqlite::{params, Transaction};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::Ipv4Addr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,14 @@ pub struct Scan {
 
 /// The hosts of one scan, each with its device once the scan has ended.
 pub type Hosts = Vec<(Host, Option<i64>)>;
+
+/// A host and when a scan saw it last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sighting {
+    pub host: Host,
+    pub device: Option<i64>,
+    pub time: i64,
+}
 
 /// The result of a finished scan in numbers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -269,6 +277,31 @@ impl Store {
             Ok((host, r.get("device_id")?))
         })?;
         Ok(hosts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The latest known picture of the site: the last complete scan, with what stopped scans saw
+    /// after it. A stopped scan says nothing about the addresses it did not reach.
+    pub fn picture(&self, site: i64) -> Result<Vec<Sighting>> {
+        let mut out: BTreeMap<Ipv4Addr, Sighting> = BTreeMap::new();
+        let mut placed = HashSet::new();
+        for scan in self.scans(site)?.into_iter().filter(|s| s.status != Status::Running) {
+            let time = scan.ended.unwrap_or(scan.started);
+            let hosts = self.scan_hosts(scan.id)?;
+            // A device that moved is shown only where it was seen last. In one scan it may well
+            // have two addresses.
+            let new: Vec<_> = hosts
+                .into_iter()
+                .filter(|(h, _)| !out.contains_key(&h.ip))
+                .filter(|(_, d)| !d.is_some_and(|d| placed.contains(&d)))
+                .collect();
+            placed.extend(new.iter().filter_map(|(_, d)| *d));
+            let new = new.into_iter().map(|(host, device)| Sighting { host, device, time });
+            out.extend(new.map(|s| (s.host.ip, s)));
+            if scan.status == Status::Complete {
+                break;
+            }
+        }
+        Ok(out.into_values().collect())
     }
 
     /// Deletes scans that started before `time`. Devices and findings stay.

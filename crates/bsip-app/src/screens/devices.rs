@@ -1,0 +1,395 @@
+//! The Devices screen: everything ever seen at the site, and what the user knows about it.
+
+use super::{line, menu, name_of, no_match, split, vendor_of};
+use crate::app::{App, Then};
+use crate::i18n::{date, now, tr, when_short};
+use crate::model::Row;
+use crate::theme::{self, pal, Column, Kind, Tone};
+use crate::{icons, trf};
+use bsip_core::device::{Details, State};
+use eframe::egui::{self, pos2, vec2, CornerRadius, Frame, Margin, Rect, Sense, Ui};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    Online,
+    Offline,
+    Unknown,
+}
+
+impl Filter {
+    fn takes(self, row: &Row) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Online => row.online,
+            Filter::Offline => !row.online,
+            Filter::Unknown => row.state == State::Unknown,
+        }
+    }
+}
+
+/// The details as text, while they are typed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Form {
+    pub name: String,
+    pub location: String,
+    pub owner: String,
+    pub vlans: String,
+    pub fixed_ip: String,
+    pub notes: String,
+}
+
+impl Form {
+    pub fn of(d: &Details) -> Self {
+        let vlans: Vec<_> = d.allowed_vlans.iter().map(u16::to_string).collect();
+        Self {
+            name: d.name.clone(),
+            location: d.location.clone(),
+            owner: d.owner.clone(),
+            vlans: vlans.join(", "),
+            fixed_ip: d.fixed_ip.map(|ip| ip.to_string()).unwrap_or_default(),
+            notes: d.notes.clone(),
+        }
+    }
+
+    /// The details, or what is wrong with the VLANs and the address.
+    pub fn read(&self) -> Result<Details, &'static str> {
+        let mut allowed_vlans = vec![];
+        for part in self.vlans.split([',', ';', ' ']).filter(|t| !t.is_empty()) {
+            match part.parse::<u16>() {
+                Ok(n @ 1..=4094) => allowed_vlans.push(n),
+                _ => return Err(tr("VLAN là số từ 1 đến 4094.", "A VLAN is a number to 4094.")),
+            }
+        }
+        allowed_vlans.sort_unstable();
+        allowed_vlans.dedup();
+        let fixed_ip = match self.fixed_ip.trim() {
+            "" => None,
+            text => Some(text.parse().map_err(|_| {
+                tr("IP cố định chưa đúng.", "The fixed IP is not an address.")
+            })?),
+        };
+        Ok(Details {
+            name: self.name.trim().into(),
+            owner: self.owner.trim().into(),
+            location: self.location.trim().into(),
+            notes: self.notes.trim().into(),
+            allowed_vlans,
+            fixed_ip,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct DevicesUi {
+    pub filter: Filter,
+    pub search: String,
+    pub checked: HashSet<i64>,
+    pub selected: Option<i64>,
+    /// What was typed for a device and is not saved yet.
+    pub form: Option<(i64, Form)>,
+}
+
+impl App {
+    pub fn devices_screen(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let mut rest = ui.max_rect();
+        let head = line(&mut rest, 34.0, 14.0);
+        let title = tr("Thiết bị", "Devices");
+        theme::at(ui, head, |ui| theme::title(ui, title));
+        let x = theme::width_of(ui, title, theme::bold(25.0)) + 14.0;
+        let about = tr("Mọi thiết bị từng thấy ở địa điểm này", "Every device seen at this site");
+        let at = head.left_center() + vec2(x, 2.0);
+        theme::text(ui.painter(), at, 500.0, about, theme::regular(13.0), p.text2);
+        let (left, right) = split(rest);
+        self.device_list(ui, left);
+        self.device_form(ui, right);
+    }
+
+    fn device_list(&mut self, ui: &mut Ui, mut rect: Rect) {
+        let p = pal();
+        let known = || self.rows.iter().filter(|r| r.device.is_some());
+        let count = |f: Filter| known().filter(|r| f.takes(r)).count();
+        let chips = [
+            (Filter::All, tr("Tất cả", "All"), count(Filter::All)),
+            (Filter::Online, tr("Đang bật", "Online"), count(Filter::Online)),
+            (Filter::Offline, tr("Đang tắt", "Offline"), count(Filter::Offline)),
+            (Filter::Unknown, tr("Chưa xác định", "Unknown"), count(Filter::Unknown)),
+        ];
+        let tools = line(&mut rect, theme::CONTROL_H, 12.0);
+        let mut chosen = self.devices_ui.filter;
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tools), |ui| {
+            ui.horizontal(|ui| {
+                for (f, label, n) in chips {
+                    if theme::chip(ui, label, Some(n), chosen == f).clicked() {
+                        chosen = f;
+                    }
+                }
+                let hint = tr("Tìm IP, tên, MAC, hãng", "Find IP, name, MAC, maker");
+                let width = ui.available_width();
+                ui.add(theme::input(&mut self.devices_ui.search, hint, width));
+            });
+        });
+        self.devices_ui.filter = chosen;
+        let mut shown: Vec<&Row> =
+            known().filter(|r| chosen.takes(r) && r.matches(&self.devices_ui.search)).collect();
+        // What waits for a decision comes first.
+        shown.sort_by_key(|r| (r.state == State::Approved, r.state == State::NotAllowed, r.ip));
+
+        let inner = theme::card_at(ui.painter(), rect);
+        let mut body = inner;
+        let checked = self.devices_ui.checked.len();
+        body.max.y -= if checked > 0 { 56.0 } else { theme::TABLE_FOOT };
+        let wide = rect.width() > 700.0;
+        let column = |title, min, share| Column { title, min, share };
+        let mut columns = vec![
+            column("", 18.0, 0.0),
+            column(tr("Địa chỉ IP", "Address"), 112.0, 0.0),
+            column(tr("Tên", "Name"), 100.0, 1.2),
+        ];
+        if wide {
+            columns.push(column(tr("Hãng", "Maker"), 100.0, 1.0));
+        }
+        columns.push(column(tr("Lần cuối", "Last seen"), 74.0, 0.1));
+        columns.push(column(tr("Trạng thái", "State"), 138.0, 0.0));
+        let last = columns.len() - 1;
+        let (site, now) = (self.site().cloned(), now());
+        let selected = self.devices_ui.selected;
+        let is_selected = |i: usize| shown[i].device == selected;
+        let key = |i: usize| (shown[i].device, shown[i].ip);
+        let tested = self.settings.port_list();
+        let mut action = None;
+        let menu = |ui: &mut Ui, i: usize| {
+            if let Some(what) = menu::show(ui, shown[i], &tested) {
+                action = Some((what, shown[i].clone()));
+            }
+        };
+        let list = ("devices", &columns[..], shown.len());
+        let ticks = &mut self.devices_ui.checked;
+        let paint = |ui: &mut theme::RowUi, i: usize| {
+            let row = shown[i];
+            let id = row.device.unwrap_or_default();
+            let (at, _) = ui.cell(0);
+            let square = Rect::from_center_size(at + vec2(9.0, 0.0), vec2(26.0, 32.0));
+            let mut on = ticks.contains(&id);
+            let salt = ui.ui.id().with(("tick", id, row.ip));
+            if theme::check_at(ui.ui, square, salt, &mut on).changed() {
+                if on {
+                    ticks.insert(id);
+                } else {
+                    ticks.remove(&id);
+                }
+            }
+            ui.text(1, &row.ip.to_string(), theme::mono(12.5), p.text);
+            let (name, color) = name_of(row);
+            ui.text(2, name, theme::semi(13.0), color);
+            if wide {
+                let vendor = vendor_of(row, site.as_ref());
+                ui.text(3, &vendor, theme::regular(13.0), p.text2);
+            }
+            let seen = match row.online {
+                true => tr("Đang bật", "Online").to_string(),
+                false => when_short(row.last_seen, now),
+            };
+            ui.text(last - 1, &seen, theme::regular(13.0), p.text2);
+            let (label, tone) = theme::state_badge(row.state);
+            ui.badge(last, label, tone);
+        };
+        let clicked = theme::table(ui, body, list, key, is_selected, paint, menu);
+        // The box in the head ticks what the filter and the search leave.
+        let ids: Vec<i64> = shown.iter().filter_map(|r| r.device).collect();
+        let mut all = !ids.is_empty() && ids.iter().all(|id| ticks.contains(id));
+        let square = theme::head_tick(body);
+        let r = theme::check_at(ui, square, ui.id().with("tick-all"), &mut all);
+        if r.changed() {
+            match all {
+                true => ticks.extend(&ids),
+                false => ids.iter().for_each(|id| {
+                    ticks.remove(id);
+                }),
+            }
+        }
+        r.on_hover_text(tr("Chọn tất cả trong danh sách", "Choose all in the list"));
+        let below = body.with_min_y(body.top() + theme::HEAD_H);
+        let loaded = self.data.site == self.settings.site;
+        let clear = shown.is_empty() && loaded && no_match(ui, below, &self.devices_ui.search);
+        let clicked = clicked.map(|i| shown[i].device).filter(|id| *id != selected);
+        if clear {
+            self.devices_ui.filter = Filter::All;
+            self.devices_ui.search.clear();
+        }
+        if checked > 0 {
+            let bar = Rect::from_min_max(pos2(inner.left(), body.bottom()), inner.max);
+            self.bulk_bar(ui, bar, checked);
+        }
+        if let Some(id) = clicked {
+            self.attempt(Then::Device(id));
+        }
+        if let Some((what, row)) = action {
+            self.device_action(ui, what, &row);
+        }
+    }
+
+    fn bulk_bar(&mut self, ui: &mut Ui, bar: Rect, checked: usize) {
+        let p = pal();
+        let round = CornerRadius { nw: 0, ne: 0, sw: 13, se: 13 };
+        ui.painter().rect_filled(bar, round, p.accent_soft);
+        let text = trf!("Đã chọn {} thiết bị", "{} devices chosen", checked);
+        let at = bar.left_center() + vec2(14.0, 0.0);
+        theme::text(ui.painter(), at, 200.0, &text, theme::semi(13.0), p.accent_dark);
+        let mut target = None;
+        theme::at_right(ui, bar.shrink2(vec2(14.0, 0.0)), |ui| {
+            let label = trf!("Duyệt {} thiết bị", "Approve {}", checked);
+            if ui.add(theme::button(Kind::Primary, &label).icon(icons::CHECK)).clicked() {
+                target = Some(State::Approved);
+            }
+            let label = tr("Không cho phép", "Refuse");
+            if ui.add(theme::button(Kind::Danger, label).icon(icons::BLOCK)).clicked() {
+                target = Some(State::NotAllowed);
+            }
+            if ui.add(theme::button(Kind::Secondary, tr("Bỏ chọn", "Clear"))).clicked() {
+                self.devices_ui.checked.clear();
+            }
+        });
+        if let Some(state) = target {
+            let devices = self.devices_ui.checked.drain().collect();
+            self.worker.set_state(self.settings.site, devices, state);
+        }
+    }
+
+    fn device_form(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = pal();
+        theme::card_at(ui.painter(), rect);
+        let mut inner = rect.shrink(18.0);
+        let selected = self.devices_ui.selected;
+        let row = self.rows.iter().find(|r| r.device.is_some() && r.device == selected).cloned();
+        let device = self.data.devices.iter().find(|d| Some(d.id) == selected).cloned();
+        let (Some(row), Some(device)) = (row, device) else {
+            let text = tr(
+                "Chọn một thiết bị để xem và ghi thông tin.",
+                "Choose a device to see it and to add what you know.",
+            );
+            let font = theme::regular(13.0);
+            let galley = ui.painter().layout(text.into(), font, p.text2, inner.width() - 20.0);
+            ui.painter().galley(inner.center() - galley.size() / 2.0, galley, p.text2);
+            return;
+        };
+        let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 82.0), inner.max);
+        inner.max.y = foot.top() - 8.0;
+        let vendor = vendor_of(&row, self.site());
+        let saved = Form::of(&device.details);
+        let typed = self.devices_ui.form.take().filter(|(id, _)| *id == device.id);
+        let mut form = typed.map_or_else(|| saved.clone(), |(_, form)| form);
+
+        theme::page(ui, inner, "form", |ui| {
+            let width = ui.available_width();
+            let (label, tone) = theme::state_badge(row.state);
+            let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+            let tile = Rect::from_min_size(head.min, vec2(44.0, 44.0));
+            theme::icon_tile(ui.painter(), tile, icons::UNKNOWN, tone.colors());
+            let at = tile.right_center() + vec2(12.0, -10.0);
+            let name = name_of(&row).0;
+            theme::text(ui.painter(), at, width - 58.0, name, theme::semi(16.0), p.text);
+            let at = at + vec2(0.0, 21.0);
+            let ip = row.ip.to_string();
+            theme::text(ui.painter(), at, 120.0, &ip, theme::mono(12.5), p.text2);
+            let badge_w = theme::width_of(ui, label, theme::semi(12.0)) + 26.0;
+            let at = pos2(head.right() - badge_w, at.y);
+            theme::badge_at(ui.painter(), at, badge_w, label, tone);
+            ui.add_space(4.0);
+            let frame = Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(10));
+            frame.inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                theme::fact(ui, tr("Hãng", "Maker"), &vendor, false);
+                if let Some(mac) = row.mac {
+                    theme::fact(ui, "MAC", &mac.to_string(), true);
+                }
+                if let Some(name) = &device.network_name {
+                    theme::fact(ui, tr("Tên trên mạng", "Network name"), name, false);
+                }
+            });
+            ui.add_space(4.0);
+            let title = tr("Thông tin bạn ghi", "What you know");
+            theme::label(ui, title, theme::semi(14.0), p.text);
+            let field = |ui: &mut Ui, label: &str, value: &mut String, width: f32| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    theme::field_label(ui, label);
+                    ui.add(theme::input(value, "", width));
+                });
+            };
+            field(ui, tr("Tên hiển thị", "Name to show"), &mut form.name, width);
+            field(ui, tr("Vị trí", "Place"), &mut form.location, width);
+            field(ui, tr("Người phụ trách", "Who looks after it"), &mut form.owner, width);
+            ui.horizontal(|ui| {
+                let half = (width - 8.0) / 2.0;
+                field(ui, tr("VLAN được phép", "Allowed VLANs"), &mut form.vlans, half);
+                field(ui, tr("IP cố định", "Fixed IP"), &mut form.fixed_ip, half);
+            });
+            field(ui, tr("Ghi chú", "Notes"), &mut form.notes, width);
+        });
+
+        let (changed, details) = (form != saved, form.read());
+        let (mut save, mut discard) = (false, false);
+        theme::at(ui, foot, |ui| {
+            let seen = date(device.first_seen);
+            let (text, color) = match &details {
+                Err(e) => (e.to_string(), Tone::Bad.colors().1),
+                Ok(_) => (
+                    trf!(
+                        "Thấy lần đầu {}. Lần quét sau không ghi đè thông tin bạn nhập.",
+                        "First seen {}. A scan never changes what you type.",
+                        seen
+                    ),
+                    p.text2,
+                ),
+            };
+            theme::label(ui, &text, theme::regular(12.0), color);
+        });
+        let buttons = foot.with_min_y(foot.bottom() - theme::CONTROL_H);
+        theme::at(ui, buttons, |ui| {
+            ui.horizontal(|ui| {
+                let half = (buttons.width() - 8.0) / 2.0;
+                let button = theme::button(Kind::Secondary, tr("Bỏ thay đổi", "Discard"));
+                discard = ui.add_enabled(changed, button.width(half)).clicked();
+                let button = theme::button(Kind::Primary, tr("Lưu", "Save")).width(half);
+                save = ui.add_enabled(changed && details.is_ok(), button).clicked();
+            });
+        });
+        self.devices_ui.form = (changed && !discard).then_some((device.id, form));
+        if save {
+            self.save_edits();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_form_reads_back_what_it_shows() {
+        let details = Details {
+            name: "CAM-CONG".into(),
+            owner: "Tổ bảo vệ".into(),
+            location: "Cổng chính".into(),
+            notes: "PoE".into(),
+            allowed_vlans: vec![1, 30],
+            fixed_ip: Some([192, 168, 1, 34].into()),
+        };
+        assert_eq!(Form::of(&details).read(), Ok(details));
+        assert_eq!(Form::default().read(), Ok(Details::default()));
+    }
+
+    #[test]
+    fn wrong_vlans_and_addresses_are_not_saved() {
+        let vlans = |text: &str| Form { vlans: text.into(), ..Form::default() }.read();
+        assert_eq!(vlans("30;1, 30").unwrap().allowed_vlans, [1, 30]);
+        for text in ["0", "4095", "camera", "1,-2"] {
+            assert!(vlans(text).is_err(), "{text}");
+        }
+        assert!(Form { fixed_ip: "192.168.1".into(), ..Form::default() }.read().is_err());
+    }
+}

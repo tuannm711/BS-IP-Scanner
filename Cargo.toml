@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bsip-core"]
+members = ["crates/bsip-core", "crates/bsip-app"]
 
 [workspace.package]
 version = "0.1.0"

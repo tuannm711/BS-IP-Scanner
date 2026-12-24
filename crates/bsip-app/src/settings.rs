@@ -1,0 +1,181 @@
+//! What the user can set. Kept in the database as text, one row per setting.
+
+use bsip_core::scan::ScanOptions;
+use bsip_core::target::{parse_ports, COMMON_PORTS};
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    Light,
+    Dark,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ports {
+    None,
+    Common,
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub english: bool,
+    pub theme: Theme,
+    pub gentle: bool,
+    pub tcp_fallback: bool,
+    pub ports: Ports,
+    pub custom_ports: String,
+    pub discovery_workers: u32,
+    pub port_workers: u32,
+    pub per_host: u32,
+    pub tcp_timeout_ms: u32,
+    pub delete_old_scans: bool,
+    pub keep_days: u32,
+    /// The site that was open last.
+    pub site: i64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            english: false,
+            theme: Theme::Light,
+            gentle: false,
+            tcp_fallback: false,
+            ports: Ports::Common,
+            custom_ports: String::new(),
+            discovery_workers: 256,
+            port_workers: 256,
+            per_host: 8,
+            tcp_timeout_ms: 500,
+            delete_old_scans: true,
+            keep_days: 365,
+            site: 0,
+        }
+    }
+}
+
+const THEMES: [(Theme, &str); 3] =
+    [(Theme::Light, "light"), (Theme::Dark, "dark"), (Theme::System, "system")];
+const PORTS: [(Ports, &str); 3] =
+    [(Ports::None, "none"), (Ports::Common, "common"), (Ports::Custom, "custom")];
+
+fn code<T: PartialEq>(list: &[(T, &str)], value: T) -> String {
+    list.iter().find(|(v, _)| *v == value).map_or("", |(_, code)| code).into()
+}
+
+fn pick<T: Copy>(list: &[(T, &str)], code: &str, target: &mut T) {
+    if let Some((value, _)) = list.iter().find(|(_, c)| *c == code) {
+        *target = *value;
+    }
+}
+
+impl Settings {
+    /// Reads every setting; missing or damaged ones keep their default.
+    pub fn load(read: impl Fn(&str) -> Option<String>) -> Self {
+        let mut s = Self::default();
+        let flag = |key: &str, target: &mut bool| match read(key).as_deref() {
+            Some("1") => *target = true,
+            Some("0") => *target = false,
+            _ => {}
+        };
+        flag("english", &mut s.english);
+        flag("gentle", &mut s.gentle);
+        flag("tcp_fallback", &mut s.tcp_fallback);
+        flag("delete_old_scans", &mut s.delete_old_scans);
+        let number = |key: &str, min: u32, max: u32, target: &mut u32| {
+            if let Some(n) = read(key).and_then(|text| text.parse::<u32>().ok()) {
+                *target = n.clamp(min, max);
+            }
+        };
+        number("discovery_workers", 1, 256, &mut s.discovery_workers);
+        number("port_workers", 1, 512, &mut s.port_workers);
+        number("per_host", 1, 32, &mut s.per_host);
+        number("tcp_timeout_ms", 100, 5_000, &mut s.tcp_timeout_ms);
+        number("keep_days", 1, 9_999, &mut s.keep_days);
+        pick(&THEMES, &read("theme").unwrap_or_default(), &mut s.theme);
+        pick(&PORTS, &read("ports").unwrap_or_default(), &mut s.ports);
+        s.custom_ports = read("custom_ports").unwrap_or_default();
+        s.site = read("site").and_then(|text| text.parse().ok()).unwrap_or_default();
+        s
+    }
+
+    pub fn save(&self) -> Vec<(&'static str, String)> {
+        let flag = |on: bool| if on { "1" } else { "0" }.to_string();
+        vec![
+            ("english", flag(self.english)),
+            ("theme", code(&THEMES, self.theme)),
+            ("gentle", flag(self.gentle)),
+            ("tcp_fallback", flag(self.tcp_fallback)),
+            ("ports", code(&PORTS, self.ports)),
+            ("custom_ports", self.custom_ports.clone()),
+            ("discovery_workers", self.discovery_workers.to_string()),
+            ("port_workers", self.port_workers.to_string()),
+            ("per_host", self.per_host.to_string()),
+            ("tcp_timeout_ms", self.tcp_timeout_ms.to_string()),
+            ("delete_old_scans", flag(self.delete_old_scans)),
+            ("keep_days", self.keep_days.to_string()),
+            ("site", self.site.to_string()),
+        ]
+    }
+
+    pub fn port_list(&self) -> Vec<u16> {
+        match self.ports {
+            Ports::None => vec![],
+            Ports::Common => COMMON_PORTS.to_vec(),
+            Ports::Custom => parse_ports(&self.custom_ports).unwrap_or_default(),
+        }
+    }
+
+    pub fn scan_options(&self, targets: Vec<Ipv4Addr>) -> ScanOptions {
+        let mut o = ScanOptions::new(targets, self.port_list());
+        o.discovery_workers = self.discovery_workers as usize;
+        o.port_workers = self.port_workers as usize;
+        o.per_host = self.per_host as usize;
+        o.tcp_timeout = Duration::from_millis(self.tcp_timeout_ms.into());
+        o.tcp_fallback = self.tcp_fallback;
+        if self.gentle {
+            o = o.gentle();
+        }
+        o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn settings_come_back_as_they_were_saved() {
+        let s = Settings {
+            english: true,
+            theme: Theme::System,
+            gentle: true,
+            tcp_fallback: true,
+            ports: Ports::Custom,
+            custom_ports: "22, 80".into(),
+            discovery_workers: 10,
+            port_workers: 20,
+            per_host: 3,
+            tcp_timeout_ms: 900,
+            delete_old_scans: false,
+            keep_days: 30,
+            site: 7,
+        };
+        let saved: HashMap<_, _> = s.save().into_iter().collect();
+        assert_eq!(Settings::load(|key| saved.get(key).cloned()), s);
+        assert_eq!(s.port_list(), [22, 80]);
+        assert_eq!(s.scan_options(vec![]).per_host, 2, "gentle wins");
+    }
+
+    #[test]
+    fn damaged_settings_do_no_harm() {
+        let broken = Settings::load(|_| Some("??".into()));
+        let expected = Settings { custom_ports: "??".into(), ..Settings::default() };
+        assert_eq!(broken, expected);
+        assert_eq!(Settings::load(|_| Some("999999999".into())).per_host, 32);
+    }
+}

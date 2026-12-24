@@ -4,8 +4,9 @@ mod devices;
 mod scans;
 mod sites;
 
-pub use devices::OpenFinding;
-pub use scans::{Hosts, Scan, Status, Summary};
+pub use devices::{HandledFinding, OpenFinding};
+pub use scans::{Hosts, Scan, Sighting, Status, Summary};
+pub use sites::SiteNumbers;
 
 use crate::mac::Mac;
 use rusqlite::{Connection, OptionalExtension, Row};

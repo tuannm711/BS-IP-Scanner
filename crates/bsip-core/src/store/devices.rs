@@ -13,6 +13,22 @@ pub struct OpenFinding {
     pub finding: Finding,
 }
 
+/// A finding the user, or a decision about its device, has settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandledFinding {
+    pub finding: Finding,
+    pub handled: i64,
+    pub note: String,
+}
+
+/// None for a kind that a newer version wrote.
+fn finding(r: &Row) -> rusqlite::Result<Option<Finding>> {
+    let code: String = r.get("kind")?;
+    let Some(kind) = Kind::ALL.into_iter().find(|k| k.code() == code) else { return Ok(None) };
+    let (device, ip) = (r.get("device_id")?, ip(r, "ip")?);
+    Ok(Some(Finding { kind, device, ip, detail: r.get("detail")? }))
+}
+
 pub(super) fn state(number: i64) -> State {
     match number {
         1 => State::Approved,
@@ -105,17 +121,29 @@ impl Store {
         let mut out = Vec::new();
         let mut rows = query.query([site])?;
         while let Some(r) = rows.next()? {
-            let code: String = r.get("kind")?;
-            let Some(kind) = Kind::ALL.into_iter().find(|k| k.code() == code) else { continue };
-            let finding = Finding {
-                kind,
-                device: r.get("device_id")?,
-                ip: ip(r, "ip")?,
-                detail: r.get("detail")?,
-            };
-            out.push(OpenFinding { id: r.get("id")?, created: r.get("created")?, finding });
+            if let Some(finding) = finding(r)? {
+                out.push(OpenFinding { id: r.get("id")?, created: r.get("created")?, finding });
+            }
         }
         out.sort_by_key(|f| f.finding.kind.severity());
+        Ok(out)
+    }
+
+    /// The findings that were handled last, the newest first.
+    pub fn handled_findings(&self, site: i64, limit: usize) -> Result<Vec<HandledFinding>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT f.* FROM finding f JOIN device d ON d.id = f.device_id
+             WHERE d.site_id = ?1 AND f.handled IS NOT NULL
+             ORDER BY f.handled DESC, f.id DESC LIMIT ?2",
+        )?;
+        let mut out = Vec::new();
+        let mut rows = query.query(params![site, limit as i64])?;
+        while let Some(r) = rows.next()? {
+            if let Some(finding) = finding(r)? {
+                let (handled, note) = (r.get("handled")?, r.get("note")?);
+                out.push(HandledFinding { finding, handled, note });
+            }
+        }
         Ok(out)
     }
 

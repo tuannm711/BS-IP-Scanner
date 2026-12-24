@@ -1,6 +1,7 @@
 # Project rules
 
-BS IP Scanner: a Windows network scanner in Rust. `crates/bsip-core` is the engine (no UI).
+BS IP Scanner: a Windows network scanner in Rust. `crates/bsip-core` is the engine (no UI),
+`crates/bsip-app` the window. The window thread never waits for network, disk or database.
 Until 2026-12-24 it was called SmartIPScan, with the crate prefix `sis-`.
 Specification: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`. Open checks: `docs/open-checks.md`.
 

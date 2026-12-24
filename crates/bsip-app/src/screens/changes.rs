@@ -1,0 +1,300 @@
+//! The Changes screen: what looked unusual after a scan.
+
+use super::{empty, line};
+use crate::app::{App, Dialog, Then};
+use crate::i18n::{now, tr, when};
+use crate::icons::Icon;
+use crate::theme::{self, pal, Kind as Look, Tone};
+use crate::{icons, trf};
+use bsip_core::device::Device;
+use bsip_core::findings::{Finding, Kind, Severity};
+use bsip_core::oui;
+use bsip_core::site::Site;
+use eframe::egui::{pos2, vec2, CornerRadius, Rect, Sense, Stroke, Ui};
+
+const ROW_H: f32 = 70.0;
+
+fn icon_of(kind: Kind) -> Icon {
+    match kind {
+        Kind::NotAllowed => icons::BLOCK,
+        Kind::GatewayChanged => icons::WARNING,
+        Kind::NewDevice => icons::UNKNOWN,
+        Kind::WrongVlan | Kind::MacChanged => icons::SWAP,
+        Kind::FixedIpTaken => icons::PLACE,
+    }
+}
+
+fn tone_of(kind: Kind) -> Tone {
+    match kind.severity() {
+        Severity::High => Tone::Bad,
+        Severity::Warning => Tone::Warning,
+        Severity::Information => Tone::Neutral,
+    }
+}
+
+/// The headline and one sentence that explains it.
+pub fn describe(f: &Finding, devices: &[Device], site: Option<&Site>) -> (String, String) {
+    let device = devices.iter().find(|d| d.id == f.device);
+    let ip = f.ip.to_string();
+    let name = device.and_then(|d| d.name()).unwrap_or(&ip).to_string();
+    let mac = device.and_then(|d| d.mac);
+    let mac_text = mac.map(|m| m.to_string()).unwrap_or_default();
+    let vendor = mac.and_then(oui::vendor);
+    match f.kind {
+        Kind::NewDevice => {
+            let title = match name == ip {
+                true => trf!("Thiết bị lạ: {}", "New device: {}", ip),
+                false => trf!("Thiết bị lạ: {} tại {}", "New device: {} at {}", name, ip),
+            };
+            let text = match vendor {
+                Some(v) => trf!(
+                    "Hãng {}, chưa từng thấy ở địa điểm này.",
+                    "Made by {}, never seen at this site before.",
+                    v
+                ),
+                None if mac.is_some_and(|m| m.is_randomised()) => tr(
+                    "Có thể là điện thoại. Máy dùng MAC ngẫu nhiên nên có thể hiện lại như \
+                     thiết bị mới.",
+                    "Probably a phone. Its MAC address is random, so it may appear as new again.",
+                )
+                .into(),
+                None => {
+                    tr("Chưa từng thấy ở địa điểm này.", "Never seen at this site before.").into()
+                }
+            };
+            (title, text)
+        }
+        Kind::NotAllowed => (
+            trf!("Thiết bị không được phép đang bật: {}", "A device you refused is on: {}", name),
+            trf!("Đang dùng IP {}.", "It uses {}.", ip),
+        ),
+        Kind::GatewayChanged => (
+            trf!("Gateway {} trả lời bằng MAC khác", "Gateway {} has another MAC address", ip),
+            trf!(
+                "Trước là {}, giờ là {}. Bình thường nếu bạn vừa thay router; nếu không, hãy \
+                 kiểm tra ngay.",
+                "It was {} and is {} now. Fine if you replaced the router; otherwise check it now.",
+                f.detail,
+                mac_text
+            ),
+        ),
+        Kind::WrongVlan => {
+            let allowed = device.map(|d| &d.details.allowed_vlans[..]).unwrap_or_default();
+            let vlan_name = |n: &u16| {
+                let vlan = site.and_then(|s| s.vlans.iter().find(|v| v.number == *n));
+                match vlan.filter(|v| !v.name.is_empty()) {
+                    Some(v) => format!("{n} ({})", v.name),
+                    None => n.to_string(),
+                }
+            };
+            let allowed: Vec<_> = allowed.iter().map(vlan_name).collect();
+            (
+                trf!("Sai VLAN: {} đang ở VLAN {}", "Wrong VLAN: {} is in {}", name, f.detail),
+                trf!(
+                    "Máy này chỉ được phép ở VLAN {}. IP lúc phát hiện là {}.",
+                    "It may only be in VLAN {}. Its address was {}.",
+                    allowed.join(", "),
+                    ip
+                ),
+            )
+        }
+        Kind::FixedIpTaken => {
+            let owner = devices.iter().find(|d| d.details.fixed_ip == Some(f.ip));
+            let owner = owner.and_then(|d| d.name()).unwrap_or("?");
+            (
+                trf!("{} dùng IP cố định của máy khác", "{} uses a fixed IP of another", name),
+                trf!("IP {} dành cho {}.", "{} belongs to {}.", ip, owner),
+            )
+        }
+        Kind::MacChanged => (
+            trf!("{} đổi sang MAC khác", "{} has another MAC address", ip),
+            trf!(
+                "Trước là {}. Thường gặp khi IP được cấp tự động.",
+                "It was {}. Normal when addresses are given out automatically.",
+                f.detail
+            ),
+        ),
+    }
+}
+
+enum Action {
+    Show(i64),
+    Done(i64, String),
+}
+
+impl App {
+    pub fn changes_screen(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let mut rest = ui.max_rect();
+        let head = line(&mut rest, 34.0, 14.0);
+        let title = tr("Thay đổi", "Changes");
+        theme::at(ui, head, |ui| theme::title(ui, title));
+        let x = theme::width_of(ui, title, theme::bold(25.0)) + 14.0;
+        let about = tr(
+            "Những điều phần mềm thấy khác thường sau mỗi lần quét",
+            "What looked unusual after a scan",
+        );
+        let at = head.left_center() + vec2(x, 2.0);
+        theme::text(ui.painter(), at, 600.0, about, theme::regular(13.0), p.text2);
+        let mut action = None;
+        theme::page(ui, rest, "changes", |ui| {
+            let open = self.data.open.len();
+            if open == 0 && self.data.site == self.settings.site {
+                let scanned = self.numbers.get(&self.data.site).is_some_and(|n| n.scans > 0);
+                let texts = match scanned {
+                    true => (
+                        tr("Không có gì cần xem", "Nothing to look at"),
+                        tr(
+                            "Lần quét gần nhất không thấy thiết bị lạ hay thay đổi bất thường.",
+                            "The last scan saw no new devices and nothing unusual.",
+                        ),
+                    ),
+                    false => (
+                        tr("Chưa quét lần nào", "Not scanned yet"),
+                        tr(
+                            "Sau mỗi lần quét, thiết bị lạ và thay đổi bất thường hiện ở đây.",
+                            "After each scan, new devices and unusual changes appear here.",
+                        ),
+                    ),
+                };
+                let (icon, colors) = match scanned {
+                    true => (icons::CHECK, Tone::Good.colors()),
+                    false => (icons::SCAN, (p.accent_soft, p.accent)),
+                };
+                let size = vec2(ui.available_width(), 172.0);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                theme::card_at(ui.painter(), rect);
+                empty(ui, rect, Some((icon, colors)), texts, None);
+            }
+            let title = tr("Đang chờ bạn xem", "Waiting for you");
+            if open > 0 {
+                section(ui, title, open, |ui, i| self.open_row(ui, i, &mut action));
+            }
+            ui.add_space(12.0);
+            let handled = self.data.handled.len();
+            if handled > 0 {
+                let title = tr("Đã xử lý gần đây", "Handled lately");
+                section(ui, title, handled, |ui, i| self.handled_row(ui, i));
+            }
+        });
+        match action {
+            Some(Action::Show(device)) => self.attempt(Then::Show(device)),
+            Some(Action::Done(finding, title)) => {
+                self.dialog = Some(Dialog::Handle { finding, title, note: String::new() });
+            }
+            None => {}
+        }
+    }
+
+    fn open_row(&self, ui: &mut Ui, i: usize, action: &mut Option<Action>) {
+        let f = &self.data.open[i];
+        let texts = describe(&f.finding, &self.data.devices, self.site());
+        let title = texts.0.clone();
+        let time = when(f.created, now());
+        let rect = finding_row(ui, &f.finding, texts, &time, 236.0);
+        theme::at_right(ui, rect, |ui| {
+            let done = theme::button(Look::Soft, tr("Đã xử lý", "Handled")).icon(icons::CHECK);
+            if ui.add(done).clicked() {
+                *action = Some(Action::Done(f.id, title));
+            }
+            let show = theme::button(Look::Secondary, tr("Xem thiết bị", "Show device"));
+            if ui.add(show).clicked() {
+                *action = Some(Action::Show(f.finding.device));
+            }
+        });
+    }
+
+    fn handled_row(&self, ui: &mut Ui, i: usize) {
+        let f = &self.data.handled[i];
+        let (title, text) = describe(&f.finding, &self.data.devices, self.site());
+        let text = match f.note.as_str() {
+            "" => text,
+            note => trf!("Ghi chú: {}", "Note: {}", note),
+        };
+        let time = when(f.handled, now());
+        let rect = finding_row(ui, &f.finding, (title, text), &time, 100.0);
+        theme::at_right(ui, rect, |ui| {
+            theme::badge(ui, tr("Đã xử lý", "Handled"), Tone::Neutral);
+        });
+    }
+}
+
+/// A card with a heading, and `rows` rows below it.
+fn section(ui: &mut Ui, title: &str, rows: usize, mut add: impl FnMut(&mut Ui, usize)) {
+    let p = pal();
+    let height = 42.0 + ROW_H * rows as f32 + 2.0;
+    let size = vec2(ui.available_width(), height);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut inner = theme::card_at(ui.painter(), rect);
+    let head = line(&mut inner, 42.0, 0.0);
+    let round = CornerRadius { nw: 13, ne: 13, sw: 0, se: 0 };
+    ui.painter().rect_filled(head, round, p.subtle);
+    ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, p.border));
+    let at = head.left_center() + vec2(18.0, 0.0);
+    let painted = theme::text(ui.painter(), at, 400.0, title, theme::semi(14.0), p.text);
+    let at = pos2(painted.right() + 8.0, at.y);
+    theme::text(ui.painter(), at, 60.0, &rows.to_string(), theme::mono(12.0), p.text3);
+    for i in 0..rows {
+        let row = line(&mut inner, ROW_H, 0.0);
+        if ui.is_rect_visible(row) {
+            theme::at(ui, row, |ui| add(ui, i));
+        }
+        if i + 1 < rows {
+            let line = Stroke::new(1.0_f32, p.border_soft);
+            ui.painter().hline(row.x_range(), row.bottom() - 0.5, line);
+        }
+    }
+}
+
+/// Paints one finding and returns the area at its right end for buttons.
+fn finding_row(ui: &Ui, f: &Finding, texts: (String, String), time: &str, end: f32) -> Rect {
+    let p = pal();
+    let rect = ui.max_rect().shrink2(vec2(18.0, 0.0));
+    let painter = ui.painter();
+    let center = rect.left_center() + vec2(18.0, 0.0);
+    let tile = Rect::from_center_size(center, vec2(36.0, 36.0));
+    theme::icon_tile(painter, tile, icon_of(f.kind), tone_of(f.kind).colors());
+    let time_w = theme::width_of(ui, time, theme::regular(12.5));
+    let right = rect.right() - end - time_w - 14.0;
+    theme::text(painter, pos2(right, center.y), 150.0, time, theme::regular(12.5), p.text2);
+    let left = tile.right() + 14.0;
+    let width = right - left - 16.0;
+    let (title, text) = texts;
+    theme::text(painter, pos2(left, center.y - 11.0), width, &title, theme::semi(13.5), p.text);
+    let at = pos2(left, center.y + 11.0);
+    let painted = theme::text(painter, at, width, &text, theme::regular(13.0), p.text2);
+    if painted.width() > width - 14.0 {
+        let id = ui.id().with(("text", f.kind, f.device));
+        ui.interact(painted, id, Sense::hover()).on_hover_text(&text);
+    }
+    rect.with_min_x(rect.right() - end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bsip_core::device::{Details, State};
+    use bsip_core::mac::Mac;
+
+    #[test]
+    fn every_finding_is_explained() {
+        let device = Device {
+            id: 1,
+            mac: Some(Mac([0, 0x1D, 0xAA, 0, 0, 1])),
+            ip: [192, 168, 1, 7].into(),
+            network_name: Some("PC-KHO".into()),
+            state: State::Approved,
+            details: Details { allowed_vlans: vec![20], ..Details::default() },
+            first_seen: 0,
+            last_seen: 0,
+        };
+        for kind in Kind::ALL {
+            let f = Finding { kind, device: 1, ip: device.ip, detail: "1".into() };
+            let (title, text) = describe(&f, std::slice::from_ref(&device), None);
+            assert!(title.contains("PC-KHO") || title.contains("192.168.1.7"), "{title}");
+            assert!(text.len() > 10, "{text}");
+            // A device that was deleted must not break the list.
+            describe(&f, &[], None);
+        }
+    }
+}

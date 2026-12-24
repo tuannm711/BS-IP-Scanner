@@ -176,6 +176,11 @@ impl Prober for WindowsProber {
     }
 
     fn names(&self, ip: Ipv4Addr, timeout: Duration) -> Names {
+        if self.adapters.iter().any(|a| a.ip == ip) {
+            // This computer does not answer its own questions.
+            let netbios = std::env::var("COMPUTERNAME").ok();
+            return Names { netbios, ..Names::default() };
+        }
         let server = dns_server_for(&self.adapters, ip);
         std::thread::scope(|scope| {
             let dns = scope.spawn(|| {
