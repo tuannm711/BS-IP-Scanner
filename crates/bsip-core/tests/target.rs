@@ -1,4 +1,6 @@
-use bsip_core::target::{is_internal, parse_ports, parse_targets, TargetError, COMMON_PORTS};
+use bsip_core::target::{
+    is_internal, parse_ports, parse_targets, to_text, TargetError, COMMON_PORTS,
+};
 use std::net::Ipv4Addr;
 
 fn list(include: &str, exclude: &str) -> Vec<String> {
@@ -67,4 +69,13 @@ fn internal_addresses() {
     for ip in ["8.8.8.8", "172.32.0.1", "100.128.0.1"] {
         assert!(!is_internal(ip.parse().unwrap()), "{ip}");
     }
+}
+
+#[test]
+fn addresses_as_short_text() {
+    let all = parse_targets("10.0.0.0/24, 10.0.1.7, 10.0.1.9-10", "10.0.0.5").unwrap();
+    let text = to_text(&all);
+    assert_eq!(text, "10.0.0.1-10.0.0.4,10.0.0.6-10.0.0.254,10.0.1.7,10.0.1.9-10.0.1.10");
+    assert_eq!(parse_targets(&text, "").unwrap(), all);
+    assert_eq!(to_text(&[]), "");
 }

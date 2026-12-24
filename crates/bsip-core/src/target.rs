@@ -43,7 +43,7 @@ fn parts(text: &str) -> impl Iterator<Item = &str> {
 
 /// First and last address of one part: `10.0.0.5`, `10.0.0.0/24`, `10.0.0.5-90`,
 /// `10.0.0.5-10.0.1.20`.
-fn bounds(part: &str) -> Result<(u32, u32), TargetError> {
+pub(crate) fn bounds(part: &str) -> Result<(u32, u32), TargetError> {
     let bad = || TargetError::Invalid(part.to_string());
     let ip = |s: &str| s.parse::<Ipv4Addr>().map(u32::from).map_err(|_| bad());
     if let Some((addr, prefix)) = part.split_once('/') {
@@ -89,6 +89,23 @@ pub fn parse_targets(include: &str, exclude: &str) -> Result<Vec<Ipv4Addr>, Targ
         return Err(TargetError::Empty);
     }
     Ok(all.into_iter().map(Ipv4Addr::from).collect())
+}
+
+/// The shortest text for sorted addresses, such as `10.0.0.1-10.0.0.9,10.0.0.12`.
+/// [`parse_targets`] reads it back.
+pub fn to_text(addresses: &[Ipv4Addr]) -> String {
+    let mut runs: Vec<(Ipv4Addr, Ipv4Addr)> = Vec::new();
+    for ip in addresses {
+        match runs.last_mut() {
+            Some((_, last)) if u32::from(*ip).wrapping_sub((*last).into()) == 1 => *last = *ip,
+            _ => runs.push((*ip, *ip)),
+        }
+    }
+    let texts = runs.iter().map(|(first, last)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    });
+    texts.collect::<Vec<_>>().join(",")
 }
 
 /// Sorted ports from text such as `80, 443, 8000-8010`. Empty text gives no ports.
