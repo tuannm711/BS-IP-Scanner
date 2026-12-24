@@ -1,6 +1,7 @@
 //! Network adapters of this computer.
 
 use crate::mac::Mac;
+use crate::target::is_internal;
 use std::net::Ipv4Addr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,4 +25,11 @@ impl Adapter {
         let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
         u32::from(ip) & mask == u32::from(self.ip) & mask
     }
+}
+
+/// The DNS server to ask for the name of `ip`. Public servers know nothing about internal
+/// addresses, and asking them would tell strangers which devices exist here.
+pub fn dns_server_for(adapters: &[Adapter], ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    let adapter = adapters.iter().find(|a| a.contains(ip)).or(adapters.first())?;
+    adapter.dns.iter().copied().find(|server| !is_internal(ip) || is_internal(*server))
 }

@@ -1,7 +1,7 @@
 //! Questions to the network through the Windows API. Needs no administrator rights.
 
 use crate::mac::Mac;
-use crate::net::Adapter;
+use crate::net::{dns_server_for, Adapter};
 use crate::probe::{Names, PingReply, Prober};
 use crate::{dns, netbios};
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -176,8 +176,7 @@ impl Prober for WindowsProber {
     }
 
     fn names(&self, ip: Ipv4Addr, timeout: Duration) -> Names {
-        let server = self.adapters.iter().find(|a| a.contains(ip)).or(self.adapters.first());
-        let server = server.and_then(|a| a.dns.first().copied());
+        let server = dns_server_for(&self.adapters, ip);
         std::thread::scope(|scope| {
             let dns = scope.spawn(|| {
                 let id = random_id();

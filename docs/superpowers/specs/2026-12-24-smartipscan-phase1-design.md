@@ -89,12 +89,13 @@ network, disk or database work.
 ### 5.1 Steps
 
 1. **Discovery.** ICMP echo (`IcmpSendEcho`, 2 attempts, 1 s) for every address, plus ARP for
-   on-link addresses. ARP finds devices that ignore ping.
+   on-link addresses, 2 attempts of about 3 s. ARP finds devices that ignore ping.
 2. **Fallback for silent hosts outside the subnet** (option, off by default): TCP connect to 80, 443,
    445, 22 and 3389.
 3. **Ports.** TCP connect to the chosen ports, on hosts found online only.
 4. **Names.** Reverse DNS, NetBIOS node status (UDP 137), unicast mDNS. All are kept; the first
-   available in that order is displayed, and a name typed by the user always wins.
+   available in that order is displayed, and a name typed by the user always wins. Names of internal
+   addresses are never asked from a public DNS server.
 5. **Vendor** from the MAC prefix.
 6. **Identification** (section 6), which fills the table last.
 
@@ -113,7 +114,7 @@ Only open ports are reported. Closed and filtered cannot be told apart reliably 
 
 | Limit | Default | Range |
 |---|---|---|
-| Discovery workers | 128 | 1–256 |
+| Discovery workers | 256 | 1–256 |
 | Port workers | 256 | 1–512 |
 | Simultaneous connections to one host | 8 | 1–32 |
 | TCP timeout | 500 ms | 100–5,000 ms |

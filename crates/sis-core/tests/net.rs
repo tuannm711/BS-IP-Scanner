@@ -1,5 +1,5 @@
 use sis_core::mac::Mac;
-use sis_core::net::Adapter;
+use sis_core::net::{dns_server_for, Adapter};
 
 fn adapter() -> Adapter {
     Adapter {
@@ -29,4 +29,18 @@ fn arp_does_not_work_over_a_vpn() {
     let other_end = "192.168.1.1".parse().unwrap();
     assert!(vpn.contains(other_end));
     assert!(!vpn.is_on_link(other_end), "without ARP the scan has to rely on ping");
+}
+
+#[test]
+fn internal_addresses_are_not_told_to_public_dns_servers() {
+    let (inside, outside) = ("192.168.1.9".parse().unwrap(), "8.8.4.4".parse().unwrap());
+    let public = "1.1.1.1".parse().unwrap();
+    let own = "192.168.1.2".parse().unwrap();
+    let mut adapters = [adapter()];
+    assert_eq!(dns_server_for(&adapters, inside), None);
+    adapters[0].dns = vec![public];
+    assert_eq!(dns_server_for(&adapters, inside), None);
+    assert_eq!(dns_server_for(&adapters, outside), Some(public));
+    adapters[0].dns = vec![public, own];
+    assert_eq!(dns_server_for(&adapters, inside), Some(own));
 }

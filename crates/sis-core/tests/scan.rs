@@ -11,6 +11,8 @@ use std::time::Duration;
 #[derive(Default)]
 struct Fake {
     macs: HashMap<Ipv4Addr, Mac>,
+    /// How many ARP questions each sleeping host misses before it answers.
+    asleep: Mutex<HashMap<Ipv4Addr, u32>>,
     pings: Vec<Ipv4Addr>,
     open: Vec<(Ipv4Addr, u16)>,
     /// Connections now and the most seen at once, per host.
@@ -25,6 +27,10 @@ impl Prober for Fake {
         ip.octets()[..3] == [10, 0, 0]
     }
     fn arp(&self, ip: Ipv4Addr) -> Option<Mac> {
+        if let Some(misses @ 1..) = self.asleep.lock().unwrap().get_mut(&ip) {
+            *misses -= 1;
+            return None;
+        }
         self.macs.get(&ip).copied()
     }
     fn ping(&self, ip: Ipv4Addr, _: Duration) -> Option<PingReply> {
@@ -97,6 +103,17 @@ fn finds_hosts_ports_and_names() {
     for (phase, total) in [(Phase::Discovery, 5), (Phase::Ports, 9), (Phase::Names, 3)] {
         assert!(events.contains(&ScanEvent::Progress { phase, done: total, total }), "{phase:?}");
     }
+}
+
+#[test]
+fn a_sleeping_host_gets_a_second_chance() {
+    let net = Fake {
+        macs: HashMap::from([(ip(1), mac(1)), (ip(2), mac(2))]),
+        asleep: Mutex::new(HashMap::from([(ip(1), 1), (ip(2), 9)])),
+        ..Fake::default()
+    };
+    let hosts = scan(&ScanOptions::new(vec![ip(1), ip(2)], vec![]), &net).0.hosts;
+    assert_eq!(hosts.iter().map(|h| h.ip).collect::<Vec<_>>(), [ip(1)]);
 }
 
 #[test]

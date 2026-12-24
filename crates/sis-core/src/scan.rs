@@ -21,6 +21,8 @@ pub struct ScanOptions {
     pub discovery_workers: usize,
     pub port_workers: usize,
     pub per_host: usize,
+    /// Phones and other sleeping devices often miss the first question.
+    pub arp_attempts: u32,
     pub ping_timeout: Duration,
     pub ping_attempts: u32,
     pub tcp_timeout: Duration,
@@ -34,9 +36,10 @@ impl ScanOptions {
             targets,
             ports,
             gateway: None,
-            discovery_workers: 128,
+            discovery_workers: 256,
             port_workers: 256,
             per_host: 8,
+            arp_attempts: 2,
             ping_timeout: Duration::from_secs(1),
             ping_attempts: 2,
             tcp_timeout: Duration::from_millis(500),
@@ -148,7 +151,9 @@ fn discover(
     stop: &StopFlag,
 ) -> Option<Host> {
     let on_link = prober.is_on_link(ip);
-    let mac = if on_link { prober.arp(ip) } else { None };
+    let mac = (0..if on_link { o.arp_attempts.max(1) } else { 0 })
+        .take_while(|_| !stop.is_set())
+        .find_map(|_| prober.arp(ip));
     let proxied = mac.is_some() && mac == gateway_mac && o.gateway != Some(ip);
     if on_link && mac.is_none() {
         // Without an ARP answer nothing else can reach a host in our own subnet.

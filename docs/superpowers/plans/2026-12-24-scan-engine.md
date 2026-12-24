@@ -12,7 +12,7 @@
 
 All code below was built and tested as one prototype on this machine on 2026-12-24: all 31 tests passed and clippy was clean. The prototype scanned only 127.0.0.1. Nothing has been tried on a real network yet; Task 6 does that.
 
-**Status, 2026-12-24:** Tasks 1 to 5 are done. A review afterwards changed `target.rs`, `net.rs` and `win.rs` (lessons L-04 and L-05), so the repository, not the code below, is current; there are now 32 tests. Task 6 waits for the owner.
+**Status, 2026-12-24:** Tasks 1 to 5 are done. A review afterwards changed `target.rs`, `net.rs` and `win.rs` (lessons L-04 and L-05), so the repository, not the code below, is current; there are now 34 tests. Task 6: Step 1 is done and led to L-06 and L-07, among them two ARP attempts and 256 discovery workers; Steps 2 and 3 wait for the owner.
 
 ## Plans of phase 1
 

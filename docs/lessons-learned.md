@@ -31,3 +31,28 @@
 - **Problem:** found in review. Excluding `10.0.0.0/24` still scanned `10.0.0.255` in a larger range,
   because the rule that skips broadcast addresses was also used for exclusions.
 - **Lesson:** an exclusion is a promise not to touch an address; round it up, never down.
+
+## L-06: do not ask public DNS servers about internal addresses
+
+- **Problem:** a PC may use only public DNS servers. The scan would have told them every internal
+  address, for nothing: they cannot know the names.
+- **Fix:** `dns_server_for` picks an internal server for internal addresses, or none.
+
+## L-07: one missed ARP answer is not "offline"
+
+- **Problem:** on the first real network two devices were missing in several scans although Windows knew
+  them minutes later. This could not be reproduced, so they may simply have been away. But one device
+  that ignores ping did miss one of three direct ARP questions.
+- **Checked:** asking 32, 128 or 254 addresses at once finds the same devices, so parallel ARP is safe.
+- **Fix:** two ARP attempts, and 256 workers instead of 128, so discovery still takes about 8 s for a /24.
+- **Lesson:** compare every real scan with a second source, here the neighbour table of Windows.
+
+## First real network, 2026-12-24
+
+A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
+the same list. `SendARP` returned an error after 3 s for a device that Windows still listed as reachable,
+so it does not simply repeat the cache; the check with an unplugged device is still open. For plan 2:
+
+- A gateway can have a locally administered MAC and must not be marked as a phone.
+- One device can have two network ports and then appears twice, with the same name.
+- This computer itself has no name in the list; take it from Windows.
