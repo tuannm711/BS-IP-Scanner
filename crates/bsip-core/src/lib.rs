@@ -1,7 +1,10 @@
 //! The engine of BS IP Scanner. No user interface in here.
 
 pub mod device;
+pub mod diag;
+pub mod diff;
 pub mod dns;
+pub mod export;
 pub mod findings;
 pub mod identify;
 pub mod identity;

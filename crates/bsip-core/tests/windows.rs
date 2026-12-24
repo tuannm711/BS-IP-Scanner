@@ -1,7 +1,9 @@
 //! Uses only this computer: the loopback address and the list of adapters.
 #![cfg(windows)]
 
-use bsip_core::probe::Prober;
+use bsip_core::diag::{trace, Reached};
+use bsip_core::probe::{Echo, Prober};
+use bsip_core::scan::StopFlag;
 use bsip_core::win::WindowsProber;
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::{Duration, Instant};
@@ -51,4 +53,20 @@ fn this_computer_knows_its_own_name() {
     let Some(own) = prober.adapters().first().map(|a| a.ip) else { return };
     let names = prober.names(own, Duration::from_millis(50));
     assert_eq!(names.netbios, std::env::var("COMPUTERNAME").ok());
+}
+
+#[test]
+fn an_echo_is_measured_exactly() {
+    let prober = WindowsProber::new().unwrap();
+    let (from, ms, echo) = prober.echo(HERE, 128, SECOND).expect("an answer");
+    assert_eq!((from, echo), (HERE, Echo::Target));
+    assert!(ms > 0.0 && ms < 100.0);
+}
+
+#[test]
+fn the_way_to_this_computer_has_one_hop() {
+    let mut hops = vec![];
+    let prober = WindowsProber::new().unwrap();
+    let reached = trace(HERE, &prober, &StopFlag::default(), |hop| hops.push(hop));
+    assert_eq!((reached, hops.len(), hops[0].ip), (Reached::Target, 1, Some(HERE)));
 }
