@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 bsip-core = { path = "../bsip-core" }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+rfd = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod changes;
+pub mod compare;
 pub mod devices;
 pub mod dialogs;
 pub mod menu;
@@ -9,13 +10,14 @@ pub mod scan;
 pub mod settings;
 pub mod sites;
 pub mod start;
+pub mod tools;
 
 use crate::i18n::tr;
 use crate::model::Row;
-use crate::icons::Icon;
-use crate::theme::{self, pal};
+use crate::icons::{self, Icon};
+use crate::theme::{self, pal, Tone};
 use bsip_core::site::Site;
-use eframe::egui::{vec2, Color32, Rect, Sense, Ui};
+use eframe::egui::{vec2, Color32, CornerRadius, Rect, Sense, Ui};
 
 /// Splits off the panel with the details at the right. It is narrower in a small window.
 fn split(rect: Rect) -> (Rect, Rect) {
@@ -29,6 +31,28 @@ fn line(rect: &mut Rect, height: f32, gap: f32) -> Rect {
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), height));
     rect.min.y += height + gap;
     top
+}
+
+/// One line at the bottom of a card. Returns the area above it.
+fn foot(ui: &Ui, inner: Rect, text: &str, tone: Tone) -> Rect {
+    let (above, bar) = inner.split_top_bottom_at_y(inner.bottom() - 42.0);
+    let round = CornerRadius { nw: 0, ne: 0, sw: 13, se: 13 };
+    let (bg, fg) = match tone {
+        Tone::Neutral => (pal().subtle, pal().text2),
+        tone => tone.colors(),
+    };
+    ui.painter().rect_filled(bar, round, bg);
+    let mut at = bar.left_center() + vec2(17.0, 0.0);
+    if tone != Tone::Neutral {
+        theme::icon(ui.painter(), icons::WARNING, at + vec2(8.0, 0.0), 16.0, fg);
+        at.x += 25.0;
+    }
+    let room = bar.right() - at.x - 14.0;
+    let painted = theme::text(ui.painter(), at, room, text, theme::regular(12.5), fg);
+    if painted.width() > room - 14.0 {
+        ui.interact(bar, ui.id().with(("foot", text)), Sense::hover()).on_hover_text(text);
+    }
+    above
 }
 
 /// What stands in a card that has nothing to list. True when its button is clicked.

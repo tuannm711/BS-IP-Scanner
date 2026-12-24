@@ -3,7 +3,7 @@
 use crate::i18n::{self, now, tr};
 use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection, Network};
-use crate::screens::{devices, dialogs, scan, sites, start};
+use crate::screens::{compare, devices, dialogs, scan, sites, start, tools};
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
 use crate::worker::{End, Live, Msg, SiteData, Worker};
@@ -28,6 +28,7 @@ pub enum Screen {
     Scan,
     Devices,
     Changes,
+    Tools,
     Sites,
     Settings,
     /// Create a site. Shown first when there is none.
@@ -86,6 +87,8 @@ pub enum Then {
     Device(Option<i64>),
     /// Go to the Devices screen and choose this one.
     Show(i64),
+    /// Go to the tools and measure the way to this address.
+    Ping(Ipv4Addr),
     Close,
 }
 
@@ -123,6 +126,11 @@ pub struct App {
     pub devices_ui: devices::DevicesUi,
     pub sites_ui: sites::SitesUi,
     pub start_ui: start::StartUi,
+    pub compare_ui: compare::CompareUi,
+    pub tools_ui: tools::ToolsUi,
+    /// The dialog for a file, with this window as its owner.
+    pub files: rfd::FileDialog,
+    pub exporting: bool,
     looks: Option<(bool, bool)>,
     #[cfg(debug_assertions)]
     pub shots: Option<crate::shot::Plan>,
@@ -136,7 +144,9 @@ impl App {
     ) -> Result<Self, String> {
         theme::install_fonts(&cc.egui_ctx);
         titlebar::round_corners(cc);
-        Self::open(&cc.egui_ctx, folder, network)
+        let mut app = Self::open(&cc.egui_ctx, folder, network)?;
+        app.files = rfd::FileDialog::new().set_parent(cc);
+        Ok(app)
     }
 
     /// The part that needs no window.
@@ -190,6 +200,10 @@ impl App {
             devices_ui: Default::default(),
             sites_ui: Default::default(),
             start_ui: Default::default(),
+            compare_ui: Default::default(),
+            tools_ui: Default::default(),
+            files: rfd::FileDialog::new(),
+            exporting: false,
             looks: None,
             #[cfg(debug_assertions)]
             shots: crate::shot::Plan::from_env(),
@@ -217,6 +231,10 @@ impl App {
         self.scan_ui = Default::default();
         self.devices_ui = Default::default();
         self.sites_ui = Default::default();
+        let on = self.compare_ui.on;
+        self.compare_ui = Default::default();
+        self.compare_ui.on = on;
+        self.tools_ui = Default::default();
         self.scan_ui.targets = self.site().map(sites::range_text).unwrap_or_default();
         self.rows_old = true;
         self.worker.load(id);
@@ -315,6 +333,11 @@ impl App {
                     self.rows_old = true;
                 }
                 Msg::Data(_) => {}
+                Msg::Compared { before, after, changes } => {
+                    self.compare_ui.done = Some(((before, after), changes));
+                }
+                Msg::Measured(news) => self.measured(news),
+                Msg::Exported(answer) => self.exported(answer),
                 Msg::Connections(answer) => self.got_connections(answer),
                 Msg::Live(live) => self.got_live(live),
                 Msg::Identified { asked, answered } => {
@@ -493,6 +516,10 @@ impl App {
                 self.devices_ui.filter = Default::default();
                 self.devices_ui.search.clear();
             }
+            Then::Ping(ip) => {
+                self.go(Screen::Tools);
+                self.add_ping(&ip.to_string());
+            }
             Then::Close if self.running.is_some() => {
                 self.dialog = Some(Dialog::Closing { stopping: false });
             }
@@ -576,6 +603,7 @@ impl App {
             Screen::Scan => self.scan_screen(ui),
             Screen::Devices => self.devices_screen(ui),
             Screen::Changes => self.changes_screen(ui),
+            Screen::Tools => self.tools_screen(ui),
             Screen::Sites => self.sites_screen(ui),
             Screen::Settings => self.settings_screen(ui),
             Screen::Start => self.start_screen(ui),
@@ -631,6 +659,7 @@ impl App {
                 (S::Scan, icons::SCAN, Tile::Violet, tr("Quét mạng", "Scan"), 0),
                 (S::Devices, icons::DEVICES, Tile::Blue, tr("Thiết bị", "Devices"), 0),
                 (S::Changes, icons::BELL, Tile::Yellow, tr("Thay đổi", "Changes"), open),
+                (S::Tools, icons::PULSE, Tile::Teal, tr("Công cụ", "Tools"), 0),
             ];
             let manage = [
                 (S::Sites, icons::PLACE, Tile::Pink, tr("Địa điểm", "Sites"), 0),
@@ -820,10 +849,11 @@ mod tests {
     use bsip_core::store::Store;
     use bsip_core::target::parse_targets;
 
-    const SCREENS: [Screen; 6] = [
+    const SCREENS: [Screen; 7] = [
         Screen::Scan,
         Screen::Devices,
         Screen::Changes,
+        Screen::Tools,
         Screen::Sites,
         Screen::Settings,
         Screen::Start,

@@ -44,6 +44,16 @@ impl App {
             "scan" => self.go(Screen::Scan),
             "devices" => self.go(Screen::Devices),
             "changes" => self.go(Screen::Changes),
+            "compare" => {
+                self.go(Screen::Changes);
+                self.compare_ui.on = true;
+            }
+            "tools" => {
+                self.go(Screen::Tools);
+                value.split('+').for_each(|ip| self.add_ping(ip));
+            }
+            "trace" => self.start_trace(value),
+            "minute" => crate::demo::fill_minute(&mut self.tools_ui.targets),
             "sites" => self.go(Screen::Sites),
             "settings" => self.go(Screen::Settings),
             "start" => self.go(Screen::Start),

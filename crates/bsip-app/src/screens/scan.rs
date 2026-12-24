@@ -2,7 +2,7 @@
 
 use super::about::{self, confidence_name, kind_icon, kind_text, maker_and_model, vendor_text};
 use super::{empty, line, menu, name_of, no_match, split, vlan_text};
-use crate::app::{App, Dialog, Screen};
+use crate::app::{App, Dialog, Screen, Then};
 use crate::i18n::{clock, now, tr, when};
 use crate::model::{self, Cell, Row};
 use crate::settings::Ports;
@@ -146,8 +146,8 @@ impl App {
                     false => trf!("Chi tiết: {}.", "Details: {}.", e),
                 };
                 let text = trf!(
-                    "{} Kết quả vẫn còn trên màn hình cho tới khi bạn mở địa điểm khác hoặc đóng.",
-                    "{} The result stays on the screen until you open another site or close.",
+                    "{} Kết quả vẫn còn trên màn hình, hãy xuất ra Excel trước khi đóng.",
+                    "{} The result is still on the screen. Export it before you close the app.",
                     why
                 );
                 let title = tr("Không lưu được kết quả", "The result could not be saved");
@@ -576,7 +576,16 @@ impl App {
         ];
         let tools = line(&mut rect, theme::CONTROL_H, 12.0);
         let mut chosen = self.scan_ui.filter;
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tools), |ui| {
+        let label = if rect.width() > 620.0 { tr("Xuất Excel", "Export") } else { "" };
+        let button = theme::button(Kind::Secondary, label).icon(icons::DOWNLOAD);
+        let free = !self.exporting && !self.rows.is_empty();
+        let left = tools.with_max_x(tools.right() - button.natural_width(ui) - 8.0);
+        let export = theme::at_right(ui, tools, |ui| ui.add_enabled(free, button));
+        let export = export.on_hover_text(tr(
+            "Lưu danh sách đang hiện thành tệp Excel hoặc CSV",
+            "Save this list as an Excel or CSV file",
+        ));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left), |ui| {
             ui.horizontal(|ui| {
                 for (f, label, n) in chips {
                     if theme::chip(ui, label, Some(n), chosen == f).clicked() {
@@ -594,6 +603,8 @@ impl App {
             .iter()
             .filter(|r| filter(r, chosen) && r.matches(&self.scan_ui.search))
             .collect();
+        let table =
+            export.clicked().then(|| self.device_table(tr("Quét mạng", "Scan"), &shown));
 
         let mut inner = theme::card_at(ui.painter(), rect);
         inner.max.y -= theme::TABLE_FOOT;
@@ -637,7 +648,7 @@ impl App {
                 action = Some((what, shown[i].clone()));
             }
         };
-        let list = ("scan", &columns[..], shown.len());
+        let list = ("scan", &columns[..], shown.len(), theme::ROW_H);
         let paint = |ui: &mut theme::RowUi, i: usize| {
             let row = shown[i];
             ui.text(0, &row.ip.to_string(), theme::mono(12.5), p.text);
@@ -667,6 +678,9 @@ impl App {
         if let Some((what, row)) = action {
             self.device_action(ui, what, &row);
         }
+        if let Some(table) = table {
+            self.export(table);
+        }
     }
 
     fn details(&mut self, ui: &mut Ui, rect: Rect) {
@@ -692,12 +706,18 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let web = open::web_port(row.ports());
             let button = theme::button(Kind::Soft, tr("Mở trang web", "Open web page"));
-            let button = button.icon(icons::OPEN).width(buttons.width());
-            let r = ui.add_enabled(web.is_some(), button);
-            if let Some(port) = web.filter(|_| r.clicked()) {
-                open::web(row.ip, port);
-            }
-            r.on_disabled_hover_text(tr("Thiết bị không mở cổng web.", "No web port is open."));
+            let button = button.icon(icons::OPEN).width(half);
+            ui.horizontal(|ui| {
+                let ping = theme::button(Kind::Soft, "Ping").icon(icons::PULSE).width(half);
+                if ui.add(ping).clicked() {
+                    self.attempt(Then::Ping(row.ip));
+                }
+                let r = ui.add_enabled(web.is_some(), button);
+                if let Some(port) = web.filter(|_| r.clicked()) {
+                    open::web(row.ip, port);
+                }
+                r.on_disabled_hover_text(tr("Thiết bị không mở cổng web.", "No open web port."));
+            });
             ui.add_enabled_ui(row.device.is_some(), |ui| {
                 ui.horizontal(|ui| {
                     let (refuse, approve) = match row.state {

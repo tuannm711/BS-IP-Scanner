@@ -2,16 +2,19 @@
 //! commands and gets messages, and never waits.
 
 use crate::i18n::now;
+use crate::measure::{self, News};
 use crate::network::{connections, Connection, Network};
 use crate::settings::Settings;
 use bsip_core::identify::{conclude, observed, Clue, Identity};
+use bsip_core::diff::{compare, Change};
+use bsip_core::export::{self, Table};
 use bsip_core::probe::Names;
 use bsip_core::device::{Details, Device, State};
 use bsip_core::mac::Mac;
 use bsip_core::scan::{self, Clues, Host, Phase, ScanEvent, ScanOptions, StopFlag};
 use bsip_core::site::Site;
 use bsip_core::store::{
-    HandledFinding, Hosts, OpenFinding, Sighting, SiteNumbers, Status, Store, StoreError, Summary,
+    HandledFinding, Hosts, OpenFinding, ScanLine, Sighting, SiteNumbers, Status, Store, StoreError, Summary,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
@@ -40,6 +43,7 @@ enum Cmd {
     SaveHosts(i64, Vec<Host>),
     Finish(Box<Finish>),
     Identify(i64, Box<ScanOptions>, Vec<(i64, Host)>),
+    Compare(i64, i64),
     /// The hosts that were asked again, and what they said.
     Told(i64, Vec<(i64, Host)>, Clues),
     Close,
@@ -71,6 +75,8 @@ pub struct SiteData {
     pub open: Vec<OpenFinding>,
     pub handled: Vec<HandledFinding>,
     pub identities: HashMap<i64, Arc<Identity>>,
+    /// Scans that have ended, the newest first.
+    pub scans: Vec<ScanLine>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +102,11 @@ pub enum Msg {
     Ended { site: i64, end: End, saved: Result<Summary, String>, seconds: f32 },
     /// Devices were asked again: how many, and how many said something.
     Identified { asked: usize, answered: usize },
+    /// What is different between two scans.
+    Compared { before: i64, after: i64, changes: Vec<Change> },
+    Measured(News),
+    /// The name of the file that was written, nothing when the user left the dialog.
+    Exported(Result<Option<String>, String>),
     /// A Wake-on-LAN packet was sent, or why not.
     Woken(Result<(), String>),
     /// Something could not be read or saved.
@@ -199,6 +210,45 @@ impl Worker {
     /// Asks devices once more what they are; [`Msg::Identified`] tells when it is done.
     pub fn identify(&self, site: i64, options: ScanOptions, hosts: Vec<(i64, Host)>) {
         self.send(Cmd::Identify(site, Box::new(options), hosts));
+    }
+
+    /// [`Msg::Compared`] brings the answer.
+    pub fn compare(&self, before: i64, after: i64) {
+        self.send(Cmd::Compare(before, after));
+    }
+
+    /// Pings until the sender that is returned is dropped.
+    pub fn ping(&self, id: u64, text: String) -> Sender<()> {
+        let (stop, stopped) = channel();
+        let (network, out) = (self.network.clone(), self.out.clone());
+        std::thread::spawn(move || {
+            let tell = |news| out.send(Msg::Measured(news));
+            measure::ping(id, &text, network.as_ref(), &stopped, tell);
+        });
+        stop
+    }
+
+    pub fn trace(&self, id: u64, text: String) -> StopFlag {
+        let stop = StopFlag::default();
+        let (network, out, stopped) = (self.network.clone(), self.out.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let tell = |news| out.send(Msg::Measured(news));
+            measure::way(id, &text, network.as_ref(), &stopped, tell);
+        });
+        stop
+    }
+
+    /// Asks for a file and writes the table into it; [`Msg::Exported`] tells the end.
+    pub fn export(&self, files: rfd::FileDialog, table: Table) {
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            let files = files.add_filter("Excel", &["xlsx"]).add_filter("CSV", &["csv"]);
+            let answer = files.save_file().map(|path| {
+                export::write(&table, &path).map_err(|e| e.to_string())?;
+                Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            });
+            out.send(Msg::Exported(answer.transpose()));
+        });
     }
 
     /// Asks a computer to start; [`Msg::Woken`] tells whether the packet left.
@@ -335,6 +385,11 @@ impl Keeper {
                     let _ = tx.send(Cmd::Told(site, hosts, told.unwrap_or_default()));
                 });
             }
+            Cmd::Compare(before, after) => {
+                let sides = store.side(before)?.zip(store.side(after)?);
+                let changes = sides.map(|(a, b)| compare(&a, &b)).unwrap_or_default();
+                self.out.send(Msg::Compared { before, after, changes });
+            }
             Cmd::Told(site, hosts, clues) => {
                 let answered = clues.values().filter(|c| !c.is_empty()).count();
                 let asked = hosts.len();
@@ -381,6 +436,7 @@ impl Keeper {
             picture,
             open: store.open_findings(site)?,
             handled: store.handled_findings(site, 20)?,
+            scans: store.scan_list(site)?,
         })));
         Ok(())
     }

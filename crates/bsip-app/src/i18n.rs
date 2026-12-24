@@ -47,6 +47,17 @@ pub fn date(time: i64) -> String {
     local(time).format("%d/%m/%Y").to_string()
 }
 
+/// `24/12/2026 09:42`, for lists and files.
+pub fn date_time(time: i64) -> String {
+    local(time).format("%d/%m/%Y %H:%M").to_string()
+}
+
+/// One digit after the comma, or after the point in English.
+pub fn decimal(value: f32) -> String {
+    let text = format!("{value:.1}");
+    if is_english() { text } else { text.replace('.', ",") }
+}
+
 pub fn clock(time: i64) -> String {
     local(time).format("%H:%M").to_string()
 }

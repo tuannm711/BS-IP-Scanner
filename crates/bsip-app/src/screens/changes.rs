@@ -162,8 +162,17 @@ impl App {
             "Những điều phần mềm thấy khác thường sau mỗi lần quét",
             "What looked unusual after a scan",
         );
+        let views = [
+            (false, tr("Cần xem", "To look at")),
+            (true, tr("So sánh hai lần quét", "Compare two scans")),
+        ];
+        theme::views(ui, head, &mut self.compare_ui.on, &views);
+        if self.compare_ui.on {
+            return self.compare(ui, rest);
+        }
         let at = head.left_center() + vec2(x, 2.0);
-        theme::text(ui.painter(), at, 600.0, about, theme::regular(13.0), p.text2);
+        let room = head.width() - x - 270.0;
+        theme::text(ui.painter(), at, room, about, theme::regular(13.0), p.text2);
         let mut action = None;
         theme::page(ui, rest, "changes", |ui| {
             let open = self.data.open.len();

@@ -5,11 +5,12 @@ mod app;
 #[cfg(debug_assertions)]
 mod demo;
 mod i18n;
-#[allow(dead_code)] // Icons for device types wait for the identification.
 mod icons;
+mod measure;
 mod model;
 mod network;
 mod open;
+mod save;
 mod screens;
 mod settings;
 #[cfg(debug_assertions)]
