@@ -17,6 +17,8 @@ pub mod probe;
 pub mod profile;
 pub mod scan;
 pub mod site;
+#[cfg(windows)]
+pub mod snmp;
 pub mod store;
 pub mod target;
 pub mod text;

@@ -1,6 +1,7 @@
 //! Questions to the network through the Windows API. Needs no administrator rights.
 
 mod ask;
+pub mod crypt;
 mod http;
 mod letters;
 
