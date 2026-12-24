@@ -106,7 +106,8 @@ mod tests {
 
     #[test]
     fn limits_are_kept() {
-        let wild = Monitor { every: 1, fails: 99, slow_ms: 0, quiet_to: 5_000, ..Default::default() };
+        let wild =
+            Monitor { every: 1, fails: 99, slow_ms: 0, quiet_to: 5_000, ..Default::default() };
         let m = wild.clamped();
         assert_eq!((m.every, m.fails, m.slow_ms), (10, 10, 1));
         assert!(m.quiet_to < 1_440);

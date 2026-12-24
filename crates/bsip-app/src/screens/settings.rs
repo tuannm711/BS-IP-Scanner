@@ -1,11 +1,12 @@
 //! The Settings screen. Everything is saved as soon as it is changed.
 
 use super::line;
-use crate::app::App;
+use super::monitor::asks::Bot;
+use crate::app::{App, Dialog};
 use crate::i18n::tr;
 use crate::settings::{Ports, Theme};
 use crate::theme::{self, pal, Kind};
-use crate::{icons, NAME};
+use crate::{icons, trf};
 use bsip_core::target::{parse_ports, COMMON_PORTS};
 use eframe::egui::{vec2, CornerRadius, Frame, Margin, Sense, Ui};
 
@@ -24,7 +25,11 @@ pub fn setting(ui: &mut Ui, name: &str, about: &str, add: impl FnOnce(&mut Ui)) 
     let at = rect.left_center() - vec2(0.0, shift);
     theme::text(ui.painter(), at, room, name, theme::semi(13.0), p.text);
     let at = rect.left_center() + vec2(0.0, shift);
-    theme::text(ui.painter(), at, room, about, theme::regular(12.5), p.text2);
+    let painted = theme::text(ui.painter(), at, room, about, theme::regular(12.5), p.text2);
+    // In a small window the end may be cut.
+    if painted.width() > room - 14.0 {
+        ui.interact(painted, ui.id().with(name), Sense::hover()).on_hover_text(about);
+    }
 }
 
 pub fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
@@ -47,6 +52,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 16.0;
             ui.columns(2, |columns| {
                 self.settings_left(&mut columns[0]);
+                self.service_settings(&mut columns[0]);
                 self.settings_right(&mut columns[1]);
                 self.profile_settings(&mut columns[1]);
             });
@@ -138,6 +144,98 @@ impl App {
         });
     }
 
+    fn service_settings(&mut self, ui: &mut Ui) {
+        let mut dialog = None;
+        let site = self.settings.site;
+        let on: Vec<&str> = self
+            .sites
+            .iter()
+            .filter(|s| self.service.on.contains(&s.id))
+            .map(|s| s.name.as_str())
+            .collect();
+        group(ui, tr("Dịch vụ nền", "Background service"), |ui| {
+            let about = match on.as_slice() {
+                _ if self.switching => tr("Đang chờ Windows", "Waiting for Windows").into(),
+                [] => tr("Đang tắt", "Turned off").into(),
+                [one] => trf!("Đang bật cho {}", "On for {}", one),
+                many => trf!("Đang bật cho {} địa điểm", "On for {} sites", many.len()),
+            };
+            let name = tr("Giám sát khi đóng phần mềm", "Watch while the app is closed");
+            setting(ui, name, &about, |ui| {
+                let mut now = !on.is_empty();
+                ui.add_enabled_ui(!self.switching, |ui| theme::toggle(ui, &mut now));
+                if now && on.is_empty() {
+                    dialog = Some(Dialog::TurnOn { site, allowed: false });
+                } else if !now && !on.is_empty() {
+                    let only = self.service.on.contains(&site).then_some(site);
+                    let only = only.filter(|_| on.len() > 1);
+                    dialog = Some(Dialog::TurnOff { only, delete: false });
+                }
+            });
+            let s = &mut self.settings;
+            let about =
+                tr("Hiện tình trạng và các nút hay dùng", "Shows the state and a few buttons");
+            let name = tr("Biểu tượng ở góc màn hình", "Icon in the corner of the screen");
+            setting(ui, name, about, |ui| {
+                theme::toggle(ui, &mut s.tray);
+            });
+            let about = tr(
+                "Chi tiết từng phút 7 ngày, sau đó gộp theo giờ",
+                "Every minute for 7 days, then by the hour",
+            );
+            setting(ui, tr("Giữ lịch sử kết nối", "Keep the history"), about, |ui| {
+                let mut items = vec![
+                    (30, tr("30 ngày", "30 days").to_string()),
+                    (90, tr("90 ngày", "90 days").into()),
+                    (180, tr("6 tháng", "6 months").into()),
+                    (365, tr("1 năm", "1 year").into()),
+                    (730, tr("2 năm", "2 years").into()),
+                ];
+                if !items.iter().any(|(days, _)| *days == s.history_days) {
+                    let text = trf!("{} ngày", "{} days", s.history_days);
+                    items.push((s.history_days, text));
+                }
+                if let Some(days) = theme::select(ui, "history-days", 120.0, s.history_days, &items)
+                {
+                    s.history_days = days;
+                }
+            });
+            let about = match s.telegram {
+                true => tr("Đang gửi cảnh báo", "Notices are sent"),
+                false => tr("Tắt. Gửi cảnh báo tới điện thoại của bạn", "Off. Notices on a phone"),
+            };
+            setting(ui, "Telegram", about, |ui| {
+                let button = theme::button(Kind::Secondary, tr("Thiết lập", "Set up"));
+                if ui.add(button).clicked() {
+                    dialog = Some(Dialog::Telegram(Bot::of(s)));
+                }
+            });
+            let shown = crate::open::shown(&self.folder);
+            setting(ui, tr("Thư mục dữ liệu", "Data folder"), &shown, |ui| {
+                let open = theme::button(Kind::Secondary, tr("Mở thư mục", "Open folder"));
+                if ui.add(open.icon(icons::OPEN)).clicked() {
+                    crate::open::folder(&self.folder);
+                }
+            });
+            let log = self.folder.join(crate::service::log::FILE);
+            let about =
+                tr("Khi nào chạy, dừng và gặp lỗi gì", "When it ran, stopped and what failed");
+            setting(ui, tr("Nhật ký của dịch vụ", "Log of the service"), about, |ui| {
+                let button = theme::button(Kind::Secondary, tr("Xem", "Show"));
+                if ui.add_enabled(!on.is_empty() || log.exists(), button).clicked() {
+                    crate::open::text(&log);
+                }
+            });
+        });
+        if matches!(dialog, Some(Dialog::TurnOff { .. })) {
+            self.monitor_ui.size = None;
+            self.worker.read_history_size();
+        }
+        if dialog.is_some() {
+            self.dialog = dialog;
+        }
+    }
+
     fn settings_right(&mut self, ui: &mut Ui) {
         let s = &mut self.settings;
         group(ui, tr("Tốc độ và giới hạn", "Speed and limits"), |ui| {
@@ -172,16 +270,6 @@ impl App {
                 setting(ui, tr("Giữ lần quét trong (ngày)", "Keep scans for (days)"), "", |ui| {
                     theme::number(ui, &mut s.keep_days, 1..=9_999, 84.0);
                 });
-            });
-            let shown = match std::env::var_os("BSIP_DATA_DIR") {
-                Some(_) => self.folder.display().to_string(),
-                None => format!("%LOCALAPPDATA%\\{NAME}"),
-            };
-            setting(ui, tr("Thư mục dữ liệu", "Data folder"), &shown, |ui| {
-                let open = theme::button(Kind::Secondary, tr("Mở thư mục", "Open folder"));
-                if ui.add(open.icon(icons::OPEN)).clicked() {
-                    crate::open::folder(&self.folder);
-                }
             });
         });
     }

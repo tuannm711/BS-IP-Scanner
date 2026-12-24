@@ -1,7 +1,8 @@
 //! The Changes screen: what looked unusual after a scan.
 
 use super::{empty, line};
-use crate::app::{App, Dialog, Then};
+use super::monitor::{incident_look, View};
+use crate::app::{App, Dialog, Handled, Then};
 use crate::i18n::{now, tr, when};
 use crate::icons::Icon;
 use crate::theme::{self, pal, Kind as Look, Tone};
@@ -11,6 +12,8 @@ use bsip_core::findings::{Finding, Kind, Severity};
 use super::about::found_text;
 use crate::model::Row;
 use bsip_core::identify::short_vendor;
+use bsip_core::monitor::incident::Incident;
+use bsip_core::monitor::Goal;
 use bsip_core::oui;
 use bsip_core::site::Site;
 use eframe::egui::{pos2, vec2, CornerRadius, Rect, Sense, Stroke, Ui};
@@ -147,7 +150,16 @@ pub fn describe(
 
 enum Action {
     Show(i64),
-    Done(i64, String),
+    History(Goal),
+    Done(Handled, String),
+}
+
+/// What stands in the lists: a finding of a scan, or an incident of monitoring.
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    Finding(&'a bsip_core::store::OpenFinding),
+    Handled(&'a bsip_core::store::HandledFinding),
+    Incident(&'a Incident),
 }
 
 impl App {
@@ -159,8 +171,8 @@ impl App {
         theme::at(ui, head, |ui| theme::title(ui, title));
         let x = theme::width_of(ui, title, theme::bold(25.0)) + 14.0;
         let about = tr(
-            "Những điều phần mềm thấy khác thường sau mỗi lần quét",
-            "What looked unusual after a scan",
+            "Những điều phần mềm thấy khác thường khi quét và khi giám sát",
+            "What looked unusual in scans and while watching",
         );
         let views = [
             (false, tr("Cần xem", "To look at")),
@@ -174,8 +186,19 @@ impl App {
         let room = head.width() - x - 270.0;
         theme::text(ui.painter(), at, room, about, theme::regular(13.0), p.text2);
         let mut action = None;
+        let mut waiting: Vec<(i64, Entry)> =
+            self.data.open.iter().map(|f| (f.created, Entry::Finding(f))).collect();
+        waiting.extend(self.open_incidents().map(|i| (i.start, Entry::Incident(i))));
+        let mut done: Vec<(i64, Entry)> =
+            self.data.handled.iter().map(|f| (f.handled, Entry::Handled(f))).collect();
+        done.extend(self.watching.incidents.iter().filter_map(|i| {
+            Some((i.handled()?, Entry::Incident(i)))
+        }));
+        for list in [&mut waiting, &mut done] {
+            list.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+        }
         theme::page(ui, rest, "changes", |ui| {
-            let open = self.data.open.len();
+            let open = waiting.len();
             if open == 0 && self.data.site == self.settings.site {
                 let scanned = self.numbers.get(&self.data.site).is_some_and(|n| n.scans > 0);
                 let texts = match scanned {
@@ -205,19 +228,19 @@ impl App {
             }
             let title = tr("Đang chờ bạn xem", "Waiting for you");
             if open > 0 {
-                section(ui, title, open, |ui, i| self.open_row(ui, i, &mut action));
+                section(ui, title, open, |ui, i| self.open_row(ui, waiting[i], &mut action));
             }
             ui.add_space(12.0);
-            let handled = self.data.handled.len();
-            if handled > 0 {
+            if !done.is_empty() {
                 let title = tr("Đã xử lý gần đây", "Handled lately");
-                section(ui, title, handled, |ui, i| self.handled_row(ui, i));
+                section(ui, title, done.len(), |ui, i| self.handled_row(ui, done[i]));
             }
         });
         match action {
             Some(Action::Show(device)) => self.attempt(Then::Show(device)),
-            Some(Action::Done(finding, title)) => {
-                self.dialog = Some(Dialog::Handle { finding, title, note: String::new() });
+            Some(Action::History(goal)) => self.attempt(Then::Watch(View::History(goal))),
+            Some(Action::Done(what, title)) => {
+                self.dialog = Some(Dialog::Handle { what, title, note: String::new() });
             }
             None => {}
         }
@@ -228,33 +251,60 @@ impl App {
         describe(f, &self.data.devices, self.site(), row)
     }
 
-    fn open_row(&self, ui: &mut Ui, i: usize, action: &mut Option<Action>) {
-        let f = &self.data.open[i];
-        let texts = self.describe(&f.finding);
+    /// The icon, the headline and the sentence of an entry.
+    fn entry(&self, entry: Entry) -> ((Icon, Tone), (String, String)) {
+        let look = |kind| (icon_of(kind), tone_of(kind));
+        match entry {
+            Entry::Finding(f) => (look(f.finding.kind), self.describe(&f.finding)),
+            Entry::Handled(f) => (look(f.finding.kind), self.describe(&f.finding)),
+            Entry::Incident(i) => {
+                let told = self.told(i);
+                let dot = if told.when.ends_with('.') { "" } else { "." };
+                let about = format!("{}{dot} {}", told.when, told.about);
+                (incident_look(i), (told.title, about.trim_end().to_string()))
+            }
+        }
+    }
+
+    fn open_row(&self, ui: &mut Ui, (time, entry): (i64, Entry), action: &mut Option<Action>) {
+        let (look, texts) = self.entry(entry);
         let title = texts.0.clone();
-        let time = when(f.created, now());
-        let rect = finding_row(ui, &f.finding, texts, &time, 236.0);
+        let rect = entry_row(ui, look, texts, &when(time, now()), 236.0);
         theme::at_right(ui, rect, |ui| {
             let done = theme::button(Look::Soft, tr("Đã xử lý", "Handled")).icon(icons::CHECK);
-            if ui.add(done).clicked() {
-                *action = Some(Action::Done(f.id, title));
-            }
-            let show = theme::button(Look::Secondary, tr("Xem thiết bị", "Show device"));
-            if ui.add(show).clicked() {
-                *action = Some(Action::Show(f.finding.device));
+            let is_done = ui.add(done).clicked();
+            let label = match entry {
+                Entry::Incident(_) => tr("Xem lịch sử", "Show history"),
+                _ => tr("Xem thiết bị", "Show device"),
+            };
+            let show = ui.add(theme::button(Look::Secondary, label)).clicked();
+            let (what, goal) = match entry {
+                Entry::Finding(f) => (Handled::Finding(f.id), Action::Show(f.finding.device)),
+                Entry::Incident(i) => {
+                    (Handled::Outages(i.ids()), Action::History(i.outages[0].goal))
+                }
+                Entry::Handled(_) => return,
+            };
+            if is_done {
+                *action = Some(Action::Done(what, title));
+            } else if show {
+                *action = Some(goal);
             }
         });
     }
 
-    fn handled_row(&self, ui: &mut Ui, i: usize) {
-        let f = &self.data.handled[i];
-        let (title, text) = self.describe(&f.finding);
-        let text = match f.note.as_str() {
+    fn handled_row(&self, ui: &mut Ui, (time, entry): (i64, Entry)) {
+        let (look, (title, text)) = self.entry(entry);
+        let note = match entry {
+            Entry::Handled(f) => f.note.as_str(),
+            Entry::Incident(i) => &i.outages[0].note,
+            Entry::Finding(_) => "",
+        };
+        let text = match note {
             "" => text,
             note => trf!("Ghi chú: {}", "Note: {}", note),
         };
-        let time = when(f.handled, now());
-        let rect = finding_row(ui, &f.finding, (title, text), &time, 100.0);
+        let rect = entry_row(ui, look, (title, text), &when(time, now()), 100.0);
         theme::at_right(ui, rect, |ui| {
             theme::badge(ui, tr("Đã xử lý", "Handled"), Tone::Neutral);
         });
@@ -288,14 +338,20 @@ fn section(ui: &mut Ui, title: &str, rows: usize, mut add: impl FnMut(&mut Ui, u
     }
 }
 
-/// Paints one finding and returns the area at its right end for buttons.
-fn finding_row(ui: &Ui, f: &Finding, texts: (String, String), time: &str, end: f32) -> Rect {
+/// Paints one entry and returns the area at its right end for buttons.
+fn entry_row(
+    ui: &Ui,
+    (icon, tone): (Icon, Tone),
+    texts: (String, String),
+    time: &str,
+    end: f32,
+) -> Rect {
     let p = pal();
     let rect = ui.max_rect().shrink2(vec2(18.0, 0.0));
     let painter = ui.painter();
     let center = rect.left_center() + vec2(18.0, 0.0);
     let tile = Rect::from_center_size(center, vec2(36.0, 36.0));
-    theme::icon_tile(painter, tile, icon_of(f.kind), tone_of(f.kind).colors());
+    theme::icon_tile(painter, tile, icon, tone.colors());
     let time_w = theme::width_of(ui, time, theme::regular(12.5));
     let right = rect.right() - end - time_w - 14.0;
     theme::text(painter, pos2(right, center.y), 150.0, time, theme::regular(12.5), p.text2);
@@ -306,7 +362,7 @@ fn finding_row(ui: &Ui, f: &Finding, texts: (String, String), time: &str, end: f
     let at = pos2(left, center.y + 11.0);
     let painted = theme::text(painter, at, width, &text, theme::regular(13.0), p.text2);
     if painted.width() > width - 14.0 {
-        let id = ui.id().with(("text", f.kind, f.device));
+        let id = ui.id().with(("text", at.y as i32));
         ui.interact(painted, id, Sense::hover()).on_hover_text(&text);
     }
     rect.with_min_x(rect.right() - end)

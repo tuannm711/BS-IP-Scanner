@@ -2,17 +2,20 @@
 //! `BSIP_SHOTS="scan,devices,dark"` with `BSIP_SHOT_DIR`. A window with a graphics card cannot be
 //! photographed from outside.
 
-use crate::app::{App, Screen};
+use crate::app::{App, Dialog, Screen};
 use crate::book::Ask;
+use crate::screens::monitor::asks::{Bot, Choice, Plan as Schedule};
+use crate::screens::monitor::View;
 use crate::screens::profiles::asks::{self, Question};
 use crate::screens::profiles::{Act, Tab};
 use crate::settings::Theme;
 use crate::sheet::Parts;
 use crate::worker::End;
+use bsip_core::monitor::Goal;
 use bsip_core::profile::vault::{Cost, Vault};
 use eframe::egui::{self, Event, PointerButton, ViewportCommand};
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub struct Plan {
@@ -61,6 +64,48 @@ impl App {
             "trace" => self.start_trace(value),
             "minute" => crate::demo::fill_minute(&mut self.tools_ui.targets),
             "sites" => self.go(Screen::Sites),
+            "monitor" => self.go(Screen::Monitor),
+            "setup" => self.attempt(crate::app::Then::Watch(View::Setup)),
+            "history" => {
+                let ip = value.parse().ok();
+                let device = self.data.devices.iter().find(|d| Some(d.ip) == ip);
+                let goal = device.map_or(Goal::Internet, |d| Goal::Device(d.id));
+                self.attempt(crate::app::Then::Watch(View::History(goal)));
+            }
+            "days" => self.monitor_ui.days = value.parse().unwrap_or(7),
+            "turnon" => {
+                let site = self.settings.site;
+                self.dialog = Some(Dialog::TurnOn { site, allowed: true });
+            }
+            "turnoff" => {
+                self.worker.read_history_size();
+                self.dialog = Some(Dialog::TurnOff { only: None, delete: false });
+            }
+            "choose" => {
+                let chosen = Choice::of(&self.watching.devices());
+                self.dialog = Some(Dialog::Watched(chosen));
+            }
+            "plan" => {
+                let form = Schedule::default();
+                self.dialog = Some(Dialog::Schedule { index: None, form });
+            }
+            "telegram" => {
+                self.dialog = Some(Dialog::Telegram(Bot::of(&self.settings)));
+            }
+            // What the service says, as if it had said it.
+            "service" => {
+                let service = &mut self.service.service;
+                match value {
+                    "old" => service.version = "0.0.1".into(),
+                    "scan" => (service.done, service.total) = (62, 100),
+                    "gone" => service.alive = crate::i18n::now() - 4_000,
+                    "paused" => {
+                        service.state = bsip_core::store::State::Paused;
+                        service.paused_until = crate::i18n::now() + 50_000;
+                    }
+                    _ => service.state = bsip_core::store::State::Unclear,
+                }
+            }
             "settings" => self.go(Screen::Settings),
             "start" => self.go(Screen::Start),
             "profiles" => self.go(Screen::Profiles),

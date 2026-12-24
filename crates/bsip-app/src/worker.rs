@@ -3,27 +3,41 @@
 
 use crate::attach;
 use crate::book::{self, Ask, News as BookNews, Shared};
-use crate::i18n::now;
+use crate::i18n::{now, tr};
 use crate::measure::{self, News};
 use crate::network::{connections, Connection, Network};
 use crate::run::{identities, known, run_scan, save_clues, Step};
+use crate::service::control::Control;
+use crate::service::watch::{Post, SendError};
+use crate::service::{secret, switch, tray::GO};
 use crate::settings::Settings;
+use crate::watching::{History, ServiceNow, Setup, Watching};
 use bsip_core::identify::Identity;
 use bsip_core::diff::{compare, Change};
 use bsip_core::export::{self, Table};
 use bsip_core::device::{Details, Device, State};
 use bsip_core::mac::Mac;
+use bsip_core::monitor::{Goal, Hours};
 use bsip_core::scan::{self, Clues, Host, ScanOptions, StopFlag};
 use bsip_core::site::Site;
 use bsip_core::store::{
     HandledFinding, OpenFinding, ScanLine, Sighting, SiteNumbers, Store, StoreError, Summary,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const DAY: i64 = 86_400;
+/// How often to look whether the service wrote something.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// Seconds after which a running scan says that it still runs.
+const CLAIM_EVERY: i64 = 10;
+/// Seconds between two readings of the strips, with and without something new.
+const SHOW_EVERY: i64 = 10;
+const SHOW_AT_LEAST: i64 = 60;
 
 pub use crate::run::{End, Finish, Live};
 
@@ -44,7 +58,26 @@ enum Cmd {
     Book(Box<Ask>),
     /// The hosts that were asked again, and what they said.
     Told(i64, Vec<(i64, Host)>, Clues),
+    TurnOn(i64),
+    TurnOff { only: Option<i64>, delete: bool },
+    SaveSetup(i64, Box<Setup>),
+    SetWatched(i64, Vec<(i64, Hours)>),
+    Pause(i64),
+    HandleOutages(Vec<i64>, String),
+    History(i64, Goal, u32),
+    HistorySize,
+    /// Encrypts the token of the bot.
+    Seal(Zeroizing<String>),
+    /// Something outside of the database may have changed.
+    LookAgain,
     Close,
+}
+
+/// What was asked of Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Restart,
+    Update,
 }
 
 /// Everything about one site that the screens show.
@@ -80,8 +113,34 @@ pub enum Msg {
     Exported(Result<Option<String>, String>),
     /// A Wake-on-LAN packet was sent, or why not.
     Woken(Result<(), String>),
+    Service(Box<ServiceNow>),
+    Watching(Box<Watching>),
+    History(Box<History>),
+    /// About how many bytes the history has.
+    HistorySize(u64),
+    /// Monitoring was turned on or off, or why not, and where the data is now.
+    Switched { on: bool, result: Result<(), String>, folder: PathBuf },
+    Asked(Asked, Result<(), String>),
+    /// The service scans now, so the window must wait.
+    Busy,
+    /// The token of the bot as it may be saved.
+    Sealed(Option<String>),
+    /// A message was sent with the bot, or why not.
+    Tested(Result<(), SendError>),
+    /// The icon in the corner or a notice wants this screen.
+    Go(String),
     /// Something could not be read or saved.
     Failed(String),
+}
+
+/// What the app needs from outside. Tests and the demonstration bring their own.
+#[derive(Clone)]
+pub struct Outside {
+    pub network: Arc<dyn Network>,
+    pub control: Arc<dyn Control>,
+    pub post: Arc<dyn Post>,
+    /// The folder of this user, where the data is without monitoring.
+    pub own: PathBuf,
 }
 
 /// What is needed to paint the first picture.
@@ -110,7 +169,7 @@ impl Out {
 pub struct Worker {
     tx: Sender<Cmd>,
     out: Out,
-    network: Arc<dyn Network>,
+    outside: Outside,
     thread: Option<std::thread::JoinHandle<()>>,
     book: Shared,
     /// Ends the guard of the profiles when it is dropped.
@@ -120,34 +179,30 @@ pub struct Worker {
 impl Worker {
     pub fn start(
         path: PathBuf,
-        network: Arc<dyn Network>,
+        outside: Outside,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(Self, Receiver<Msg>, Opened), StoreError> {
         let (tx, commands) = channel();
         let (out_tx, messages) = channel();
         let (opened_tx, opened) = channel();
         let out = Out { tx: out_tx, wake };
-        let mut keeper =
-            Keeper { out: out.clone(), network: network.clone(), tx: tx.clone(), error: None };
+        let mut keeper = Keeper {
+            out: out.clone(),
+            outside: outside.clone(),
+            tx: tx.clone(),
+            error: None,
+            site: 0,
+            claimed: None,
+            version: None,
+            service: None,
+            shown: 0,
+            old: false,
+        };
         let thread = std::thread::spawn(move || match open(&path) {
-            Ok((mut store, start)) => {
+            Ok((store, start)) => {
                 let book = start.book.clone();
                 let _ = opened_tx.send(Ok(start));
-                for cmd in commands {
-                    if matches!(cmd, Cmd::Close) {
-                        break;
-                    }
-                    let done = match cmd {
-                        Cmd::Book(ask) => {
-                            keeper.profiles(&mut store, &book, *ask);
-                            Ok(())
-                        }
-                        cmd => keeper.handle(&mut store, cmd),
-                    };
-                    if let Err(e) = done {
-                        keeper.out.send(Msg::Failed(e.to_string()));
-                    }
-                }
+                keeper.run(Data { store: Some(store), path }, &book, &commands);
             }
             Err(e) => {
                 let _ = opened_tx.send(Err(e));
@@ -166,7 +221,7 @@ impl Worker {
             })
         };
         let guard = Some((stop, guard));
-        Ok((Self { tx, out, network, thread: Some(thread), book, guard }, messages, start))
+        Ok((Self { tx, out, outside, thread: Some(thread), book, guard }, messages, start))
     }
 
     /// [`Msg::Book`] brings the answer.
@@ -205,6 +260,66 @@ impl Worker {
     pub fn handle_finding(&self, site: i64, finding: i64, note: String) {
         self.send(Cmd::HandleFinding(site, finding, note));
     }
+    pub fn handle_outages(&self, outages: Vec<i64>, note: String) {
+        self.send(Cmd::HandleOutages(outages, note));
+    }
+
+    /// [`Msg::Switched`] tells how it ended. Windows may ask the user first.
+    pub fn turn_on(&self, site: i64) {
+        self.send(Cmd::TurnOn(site));
+    }
+    /// For one site, or everywhere: then the service goes as well.
+    pub fn turn_off(&self, only: Option<i64>, delete: bool) {
+        self.send(Cmd::TurnOff { only, delete });
+    }
+    pub fn save_setup(&self, site: i64, setup: Setup) {
+        self.send(Cmd::SaveSetup(site, Box::new(setup)));
+    }
+    pub fn set_watched(&self, site: i64, devices: Vec<(i64, Hours)>) {
+        self.send(Cmd::SetWatched(site, devices));
+    }
+    /// 0 goes on at once.
+    pub fn pause(&self, until: i64) {
+        self.send(Cmd::Pause(until));
+    }
+    pub fn read_history(&self, site: i64, goal: Goal, days: u32) {
+        self.send(Cmd::History(site, goal, days));
+    }
+    pub fn read_history_size(&self) {
+        self.send(Cmd::HistorySize);
+    }
+    pub fn seal(&self, token: Zeroizing<String>) {
+        self.send(Cmd::Seal(token));
+    }
+
+    /// Asks Windows for something that takes a while; [`Msg::Asked`] tells how it ended.
+    pub fn ask_windows(&self, what: Asked) {
+        let (control, out, tx) = (self.outside.control.clone(), self.out.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let result = match what {
+                Asked::Restart => control.start(),
+                Asked::Update => switch::update(control.as_ref()),
+            };
+            let _ = tx.send(Cmd::LookAgain);
+            out.send(Msg::Asked(what, result));
+        });
+    }
+
+    /// Sends one message with the bot; [`Msg::Tested`] tells whether it arrived. Without a new
+    /// token the saved one is used.
+    pub fn test_telegram(&self, token: Zeroizing<String>, saved: String, to: String, text: String) {
+        let (post, out) = (self.outside.post.clone(), self.out.clone());
+        std::thread::spawn(move || {
+            let token = if token.is_empty() { secret::reveal(&saved) } else { Some(token) };
+            let answer = match token {
+                Some(token) => post.send(&token, &to, &text),
+                None => Err(SendError::Refused(
+                    tr("Không đọc được mã đã lưu.", "The saved token cannot be read.").into(),
+                )),
+            };
+            out.send(Msg::Tested(answer));
+        });
+    }
     pub fn save_settings(&self, settings: Settings) {
         self.send(Cmd::SaveSettings(settings));
     }
@@ -229,7 +344,7 @@ impl Worker {
     /// Pings until the sender that is returned is dropped.
     pub fn ping(&self, id: u64, text: String) -> Sender<()> {
         let (stop, stopped) = channel();
-        let (network, out) = (self.network.clone(), self.out.clone());
+        let (network, out) = (self.outside.network.clone(), self.out.clone());
         std::thread::spawn(move || {
             let tell = |news| out.send(Msg::Measured(news));
             measure::ping(id, &text, network.as_ref(), &stopped, tell);
@@ -239,7 +354,8 @@ impl Worker {
 
     pub fn trace(&self, id: u64, text: String) -> StopFlag {
         let stop = StopFlag::default();
-        let (network, out, stopped) = (self.network.clone(), self.out.clone(), stop.clone());
+        let (network, out) = (self.outside.network.clone(), self.out.clone());
+        let stopped = stop.clone();
         std::thread::spawn(move || {
             let tell = |news| out.send(Msg::Measured(news));
             measure::way(id, &text, network.as_ref(), &stopped, tell);
@@ -262,7 +378,7 @@ impl Worker {
 
     /// Asks a computer to start; [`Msg::Woken`] tells whether the packet left.
     pub fn wake(&self, mac: Mac) {
-        let (network, out) = (self.network.clone(), self.out.clone());
+        let (network, out) = (self.outside.network.clone(), self.out.clone());
         std::thread::spawn(move || {
             let sent = network.adapters().and_then(|a| bsip_core::wake::send(mac, &a));
             out.send(Msg::Woken(sent.map_err(|e| e.to_string())));
@@ -271,7 +387,7 @@ impl Worker {
 
     /// Reads the networks of this computer; [`Msg::Connections`] brings the answer.
     pub fn read_connections(&self) {
-        let (network, out) = (self.network.clone(), self.out.clone());
+        let (network, out) = (self.outside.network.clone(), self.out.clone());
         std::thread::spawn(move || {
             let answer = connections(network.as_ref()).map_err(|e| e.to_string());
             out.send(Msg::Connections(answer));
@@ -298,7 +414,7 @@ impl Drop for Worker {
     }
 }
 
-fn open(path: &std::path::Path) -> Result<(Store, Opened), StoreError> {
+fn open(path: &Path) -> Result<(Store, Opened), StoreError> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -312,16 +428,210 @@ fn open(path: &std::path::Path) -> Result<(Store, Opened), StoreError> {
     Ok((store, Opened { settings, sites, numbers, book }))
 }
 
+/// The database, wherever it is now.
+struct Data {
+    /// None only when it could not be opened again after a move.
+    store: Option<Store>,
+    path: PathBuf,
+}
+
+impl Data {
+    fn store(&mut self) -> Result<&mut Store, StoreError> {
+        let store = match self.store.take() {
+            Some(store) => store,
+            None => Store::open(&self.path)?,
+        };
+        Ok(self.store.insert(store))
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.path.parent().unwrap_or(Path::new("")).to_path_buf()
+    }
+}
+
 /// Works on the thread that owns the database.
 struct Keeper {
     out: Out,
-    network: Arc<dyn Network>,
+    outside: Outside,
     tx: Sender<Cmd>,
     /// Why the running scan cannot be saved: the first thing that went wrong.
     error: Option<String>,
+    /// The site that the window shows.
+    site: i64,
+    /// When the running scan last said that it runs.
+    claimed: Option<i64>,
+    /// Of the database, to see what others changed.
+    version: Option<i64>,
+    /// What the window knows about the service.
+    service: Option<ServiceNow>,
+    /// When the window got the strips, and whether there is something newer.
+    shown: i64,
+    old: bool,
 }
 
 impl Keeper {
+    fn run(&mut self, mut data: Data, book: &Shared, commands: &Receiver<Cmd>) {
+        let mut next = Instant::now();
+        loop {
+            let wait = next.saturating_duration_since(Instant::now());
+            let done = match commands.recv_timeout(wait) {
+                Ok(Cmd::Close) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Cmd::TurnOn(site)) => self.turn_on(&mut data, site),
+                Ok(Cmd::TurnOff { only, delete }) => self.turn_off(&mut data, only, delete),
+                Ok(Cmd::Book(ask)) => data.store().map(|store| self.profiles(store, book, *ask)),
+                Ok(cmd) => data.store().and_then(|store| self.handle(store, cmd)),
+                Err(RecvTimeoutError::Timeout) => Ok(()),
+            };
+            if let Err(e) = done {
+                self.out.send(Msg::Failed(e.to_string()));
+            }
+            if Instant::now() >= next {
+                next = Instant::now() + LOOK_EVERY;
+                // Trouble here comes back every second; the user hears of it with the next command.
+                let _ = data.store().and_then(|store| self.look(store));
+            }
+        }
+        if let Some(store) = data.store.filter(|_| self.claimed.is_some()) {
+            let _ = store.release_scan();
+        }
+    }
+
+    /// Tells the window what the service did in the meantime.
+    fn look(&mut self, store: &Store) -> Result<(), StoreError> {
+        let now = now();
+        if self.claimed.is_some_and(|time| (now - time).abs() >= CLAIM_EVERY) {
+            self.claimed = Some(now);
+            store.claim_scan(now)?;
+        }
+        let version = store.data_version()?;
+        if self.version != Some(version) {
+            self.version = Some(version);
+            self.old = true;
+            let before = self.service.as_ref().map(|s| s.service.revision);
+            self.send_service(store)?;
+            let after = self.service.as_ref().map(|s| s.service.revision);
+            if before.is_some() && before != after {
+                self.send_sites(store)?;
+                self.send_data(store, self.site)?;
+                self.send_watching(store)?;
+            }
+            if let Some(screen) = store.setting(GO)?.filter(|s| !s.is_empty()) {
+                store.set_setting(GO, "")?;
+                self.out.send(Msg::Go(screen));
+            }
+        }
+        let age = (now - self.shown).abs();
+        let watched = self.service.as_ref().is_some_and(|s| s.on.contains(&self.site));
+        if watched && (age >= SHOW_AT_LEAST || self.old && age >= SHOW_EVERY) {
+            self.send_watching(store)?;
+        }
+        Ok(())
+    }
+
+    fn send_service(&mut self, store: &Store) -> Result<(), StoreError> {
+        let (service, on) = (store.service()?, store.monitored()?);
+        let new = ServiceNow { service, on, status: self.outside.control.status() };
+        if self.service.as_ref() != Some(&new) {
+            self.service = Some(new.clone());
+            self.out.send(Msg::Service(Box::new(new)));
+        }
+        Ok(())
+    }
+
+    fn send_watching(&mut self, store: &Store) -> Result<(), StoreError> {
+        (self.shown, self.old) = (now(), false);
+        let watching = Watching::read(store, self.site, self.shown)?;
+        self.out.send(Msg::Watching(Box::new(watching)));
+        Ok(())
+    }
+
+    /// Both, after the window itself changed something.
+    fn send_monitor(&mut self, store: &Store) -> Result<(), StoreError> {
+        self.send_service(store)?;
+        self.send_watching(store)
+    }
+
+    fn turn_on(&mut self, data: &mut Data, site: i64) -> Result<(), StoreError> {
+        use crate::service::control::Status;
+        let control = self.outside.control.clone();
+        let store = data.store()?;
+        if store.watches(site)?.is_empty() && store.schedules(site)?.is_empty() {
+            Setup::first(store, site)?.save(store, site, now())?;
+        }
+        let result = match control.status() {
+            Status::Running => Ok(()),
+            Status::Stopped => control.start(),
+            Status::NotInstalled => {
+                let store = data.store.take().expect("it was opened above");
+                let done = switch::turn_on(control.as_ref(), store, &data.path);
+                data.path = done.path;
+                data.store = Some(done.store?);
+                done.result
+            }
+        };
+        let store = data.store()?;
+        // A service that is there but did not start is shown with a button to start it.
+        if control.status() != Status::NotInstalled {
+            let monitor = store.monitor(site)?;
+            store.save_monitor(site, &bsip_core::monitor::Monitor { on: true, ..monitor })?;
+        }
+        self.version = None;
+        self.send_monitor(store)?;
+        self.out.send(Msg::Switched { on: true, result, folder: data.folder() });
+        Ok(())
+    }
+
+    fn turn_off(
+        &mut self,
+        data: &mut Data,
+        only: Option<i64>,
+        delete: bool,
+    ) -> Result<(), StoreError> {
+        let store = data.store()?;
+        let mut result = Ok(());
+        if let Some(site) = only {
+            let monitor = store.monitor(site)?;
+            store.save_monitor(site, &bsip_core::monitor::Monitor { on: false, ..monitor })?;
+        } else {
+            let store = data.store.take().expect("it was opened above");
+            let (control, own) = (self.outside.control.clone(), self.outside.own.clone());
+            let done = switch::turn_off(control.as_ref(), store, (&data.path, &own));
+            data.path = done.path;
+            data.store = Some(done.store?);
+            result = done.result;
+            // The service can be gone although the data could not be moved back.
+            if result.is_ok() || control.status() != crate::service::control::Status::Running {
+                let store = data.store()?;
+                store.stop_monitoring()?;
+                if delete {
+                    store.delete_history()?;
+                }
+            }
+        }
+        self.version = None;
+        self.send_monitor(data.store()?)?;
+        self.out.send(Msg::Switched { on: false, result, folder: data.folder() });
+        Ok(())
+    }
+
+    /// False when the service scans; then the window is told.
+    fn claim(&mut self, store: &Store) -> bool {
+        // A database that cannot be written does not keep the user from scanning.
+        let free = store.claim_scan(now()).unwrap_or(true);
+        if free {
+            self.claimed = Some(now());
+        } else {
+            self.out.send(Msg::Busy);
+        }
+        free
+    }
+
+    fn release(&mut self, store: &Store) {
+        if self.claimed.take().is_some() {
+            let _ = store.release_scan();
+        }
+    }
+
     fn profiles(&self, store: &mut Store, book: &Shared, ask: Ask) {
         let imports = matches!(ask, Ask::Import(..));
         let tell = |news| self.out.send(Msg::Book(news));
@@ -338,8 +648,36 @@ impl Keeper {
 
     fn handle(&mut self, store: &mut Store, cmd: Cmd) -> Result<(), StoreError> {
         match cmd {
-            Cmd::Close | Cmd::Book(_) => {}
-            Cmd::Load(site) => self.send_data(store, site)?,
+            // The loop does these itself.
+            Cmd::Close | Cmd::Book(_) | Cmd::TurnOn(_) | Cmd::TurnOff { .. } => {}
+            Cmd::Load(site) => {
+                self.site = site;
+                self.send_data(store, site)?;
+                self.send_monitor(store)?;
+            }
+            Cmd::SaveSetup(site, setup) => {
+                setup.save(store, site, now())?;
+                self.send_monitor(store)?;
+            }
+            Cmd::SetWatched(site, devices) => {
+                store.set_watched(site, &devices)?;
+                self.send_monitor(store)?;
+            }
+            Cmd::Pause(until) => {
+                store.pause(until)?;
+                self.send_service(store)?;
+            }
+            Cmd::HandleOutages(outages, note) => {
+                store.handle_outages(&outages, &note, now())?;
+                self.send_watching(store)?;
+            }
+            Cmd::History(site, goal, days) => {
+                let history = History::read(store, (site, goal, days), now())?;
+                self.out.send(Msg::History(Box::new(history)));
+            }
+            Cmd::HistorySize => self.out.send(Msg::HistorySize(store.history_size()?)),
+            Cmd::Seal(token) => self.out.send(Msg::Sealed(secret::seal(&token))),
+            Cmd::LookAgain => self.send_service(store)?,
             Cmd::SaveSite(site) => {
                 let id = store.save_site(&site)?;
                 self.send_sites(store)?;
@@ -368,6 +706,9 @@ impl Keeper {
                 }
             }
             Cmd::Scan(site, mut options, stop) => {
+                if !self.claim(store) {
+                    return Ok(());
+                }
                 if options.identify {
                     options.known = known(store, site).unwrap_or_default();
                 }
@@ -375,7 +716,8 @@ impl Keeper {
                 let begun = store.begin_scan(site, &options.targets, &options.ports, now());
                 self.error = begun.as_ref().err().map(|e| e.to_string());
                 let scan = begun.unwrap_or(0);
-                let (tx, out, network) = (self.tx.clone(), self.out.clone(), self.network.clone());
+                let (tx, out) = (self.tx.clone(), self.out.clone());
+                let network = self.outside.network.clone();
                 std::thread::spawn(move || {
                     let tell = |step| match step {
                         Step::Show(live) => out.send(Msg::Live(live)),
@@ -392,6 +734,7 @@ impl Keeper {
             }
             Cmd::Finish(f) => {
                 let saved = f.save(store, now());
+                self.release(store);
                 let saved = saved.map_err(|e| self.error.take().unwrap_or(e.to_string()));
                 if saved.is_ok() {
                     self.send_data(store, f.site)?;
@@ -401,7 +744,10 @@ impl Keeper {
                 self.out.send(Msg::Ended { site, end, saved, seconds });
             }
             Cmd::Identify(site, options, hosts) => {
-                let (tx, network) = (self.tx.clone(), self.network.clone());
+                if !self.claim(store) {
+                    return Ok(());
+                }
+                let (tx, network) = (self.tx.clone(), self.outside.network.clone());
                 std::thread::spawn(move || {
                     let all: Vec<Host> = hosts.iter().map(|(_, host)| host.clone()).collect();
                     let (events, _) = channel();
@@ -418,6 +764,7 @@ impl Keeper {
                 self.out.send(Msg::Compared { before, after, changes });
             }
             Cmd::Told(site, hosts, clues) => {
+                self.release(store);
                 let answered = clues.values().filter(|c| !c.is_empty()).count();
                 let asked = hosts.len();
                 let hosts = hosts.into_iter().map(|(device, host)| (host, Some(device)));
@@ -458,12 +805,12 @@ mod tests {
     use bsip_core::net::Adapter;
     use bsip_core::probe::{Names, PingReply, Prober};
     use bsip_core::site::Range;
+    use bsip_core::store::Owner;
     use bsip_core::target::parse_targets;
     use std::collections::BTreeMap;
     use std::io;
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
 
     /// `.1` is the gateway; `.1` to `.5` are online.
     #[derive(Default)]
@@ -525,6 +872,19 @@ mod tests {
         }
     }
 
+    fn outside(folder: &Path, network: Arc<Fake>) -> Outside {
+        let control = Arc::new(switch::tests::Fake::new(folder.join("shared")));
+        Outside { network, control, post: Arc::new(NoPost), own: folder.into() }
+    }
+
+    struct NoPost;
+
+    impl Post for NoPost {
+        fn send(&self, token: &str, _: &str, _: &str) -> Result<(), SendError> {
+            if token == "good" { Ok(()) } else { Err(SendError::NotReached) }
+        }
+    }
+
     struct Test {
         folder: PathBuf,
         worker: Option<Worker>,
@@ -540,7 +900,7 @@ mod tests {
             let fake = Arc::new(Fake { slow, ..Fake::default() });
             let path = folder.join("data.db");
             let (worker, rx, opened) =
-                Worker::start(path, fake.clone(), Arc::new(|| {})).unwrap();
+                Worker::start(path, outside(&folder, fake.clone()), Arc::new(|| {})).unwrap();
             assert!(opened.sites.is_empty());
             Self { folder, worker: Some(worker), rx, fake }
         }
@@ -710,9 +1070,86 @@ mod tests {
         t.worker = None;
         let path = t.folder.join("data.db");
         let (worker, _rx, opened) =
-            Worker::start(path, t.fake.clone(), Arc::new(|| {})).unwrap();
+            Worker::start(path, outside(&t.folder, t.fake.clone()), Arc::new(|| {})).unwrap();
         assert_eq!(opened.settings, settings);
         assert_eq!(opened.sites[0].name, "A");
         t.worker = Some(worker);
+    }
+
+    #[test]
+    fn monitoring_is_turned_on_and_off_and_the_data_moves_along() {
+        let t = Test::new("switch", false);
+        let site = t.site();
+        t.worker().scan(site, options(&[]));
+        assert_eq!(t.end().0, End::Complete);
+        let switched = |t: &Test| {
+            t.wait(|m| match m {
+                Msg::Switched { on, result, folder } => Some((on, result, folder)),
+                _ => None,
+            })
+        };
+        t.worker().turn_on(site);
+        let (on, result, folder) = switched(&t);
+        assert_eq!((on, result, folder.clone()), (true, Ok(()), t.folder.join("shared")));
+        assert!(folder.join(crate::DATA_FILE).exists());
+        let store = Store::open(&folder.join(crate::DATA_FILE)).unwrap();
+        assert_eq!(store.monitored().unwrap(), [site]);
+        assert_eq!(store.devices(site).unwrap().len(), 5, "the devices came along");
+        drop(store);
+
+        t.worker().turn_off(None, false);
+        let (on, result, folder) = switched(&t);
+        assert_eq!((on, result), (false, Ok(())));
+        assert_eq!(folder, t.folder);
+        let store = Store::open(&folder.join(crate::DATA_FILE)).unwrap();
+        assert!(store.monitored().unwrap().is_empty());
+        t.worker().load(site);
+        assert_eq!(t.data().devices.len(), 5, "and back");
+    }
+
+    #[test]
+    fn a_scan_waits_for_the_service() {
+        let t = Test::new("busy", false);
+        let site = t.site();
+        let path = t.folder.join("data.db");
+        let store = Store::open_as(&path, Owner::Service).unwrap();
+        assert!(store.claim_scan(now()).unwrap());
+        t.worker().scan(site, options(&[]));
+        let busy = t.wait(|m| match m {
+            Msg::Busy => Some(true),
+            Msg::Ended { .. } => Some(false),
+            _ => None,
+        });
+        assert!(busy);
+        store.release_scan().unwrap();
+        t.worker().scan(site, options(&[]));
+        assert_eq!(t.end().0, End::Complete);
+        assert!(store.claim_scan(now()).unwrap(), "it is free again");
+    }
+
+    #[test]
+    fn telegram_is_tested_with_the_typed_token() {
+        let t = Test::new("telegram", false);
+        let answer = |token: &str| {
+            let token = Zeroizing::new(token.to_string());
+            t.worker().test_telegram(token, String::new(), "1".into(), "a".into());
+            t.wait(|m| if let Msg::Tested(answer) = m { Some(answer) } else { None })
+        };
+        assert_eq!(answer("good"), Ok(()));
+        assert_eq!(answer("bad"), Err(SendError::NotReached));
+    }
+
+    #[test]
+    fn what_the_service_changes_reaches_the_window() {
+        let t = Test::new("revision", false);
+        let site = t.site();
+        let store = Store::open(&t.folder.join("data.db")).unwrap();
+        t.worker().load(site);
+        t.data();
+        store.set_setting(crate::service::tray::GO, "changes").unwrap();
+        let wish = t.wait(|m| if let Msg::Go(wish) = m { Some(wish) } else { None });
+        assert_eq!(wish, "changes");
+        store.bump().unwrap();
+        assert_eq!(t.data().site, site, "the lists are read again");
     }
 }

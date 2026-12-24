@@ -3,17 +3,20 @@
 use crate::book::Shared;
 use crate::i18n::{self, now, tr};
 use crate::model::{self, Identities, Row};
-use crate::network::{presence, site_here, Connection, Network};
-use crate::screens::{compare, devices, dialogs, profiles, scan, sites, start, tools};
+use crate::network::{presence, site_here, Connection};
+use crate::screens::{
+    compare, devices, dialogs, monitor, profiles, scan, sites, start, tools,
+};
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
-use crate::worker::{End, Live, Msg, SiteData, Worker};
+use crate::watching::{ServiceNow, Watching};
+use crate::worker::{Asked, End, Live, Msg, Outside, SiteData, Worker};
 use crate::{icons, titlebar, trf, DATA_FILE, NAME};
 use bsip_core::identify::Identity;
 use bsip_core::scan::{Host, Phase, ScanOptions, StopFlag};
 use bsip_core::site::{Presence, Range, Site, Vlan};
 use bsip_core::target::is_internal;
-use bsip_core::store::{SiteNumbers, StoreError, Summary};
+use bsip_core::store::{SiteNumbers, State, StoreError, Summary};
 use eframe::egui::{
     self, pos2, vec2, Align2, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Ui,
 };
@@ -28,6 +31,7 @@ use std::time::{Duration, Instant};
 pub enum Screen {
     Scan,
     Devices,
+    Monitor,
     Changes,
     Tools,
     Profiles,
@@ -75,9 +79,25 @@ pub enum Dialog {
     Range { index: Option<usize>, range: Range },
     Vlan { index: Option<usize>, number: String, vlan: Vlan },
     DeleteSite { site: i64, typed: String },
-    Handle { finding: i64, title: String, note: String },
+    Handle { what: Handled, title: String, note: String },
+    /// Monitoring of a site.
+    TurnOn { site: i64, allowed: bool },
+    /// Of this site only, or everywhere, which takes out the service.
+    TurnOff { only: Option<i64>, delete: bool },
+    Watched(monitor::asks::Choice),
+    /// Without an index it is a new one.
+    Schedule { index: Option<usize>, form: monitor::asks::Plan },
+    Telegram(monitor::asks::Bot),
     Unsaved { then: Then },
     Closing { stopping: bool },
+}
+
+/// What the user has looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handled {
+    Finding(i64),
+    /// The outages of one incident.
+    Outages(Vec<i64>),
 }
 
 /// What the user wants to do next. It waits while something is not saved.
@@ -89,6 +109,8 @@ pub enum Then {
     Device(Option<i64>),
     /// Go to the Devices screen and choose this one.
     Show(i64),
+    /// Go to monitoring, to this part of it.
+    Watch(monitor::View),
     /// Open a customer profile.
     Profile(profiles::Goal),
     /// Go to the tools and measure the way to this address.
@@ -111,6 +133,12 @@ pub struct App {
     pub sites: Vec<Site>,
     pub numbers: HashMap<i64, SiteNumbers>,
     pub data: SiteData,
+    pub service: ServiceNow,
+    /// Monitoring of the open site.
+    pub watching: Watching,
+    pub monitor_ui: monitor::MonitorUi,
+    /// Windows is being asked to put the service in or to take it out.
+    pub switching: bool,
     /// None while the networks are being read.
     pub connections: Option<Vec<Connection>>,
     pub screen: Screen,
@@ -147,11 +175,11 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         folder: PathBuf,
-        network: Arc<dyn Network>,
+        outside: Outside,
     ) -> Result<Self, String> {
         theme::install_fonts(&cc.egui_ctx);
         titlebar::round_corners(cc);
-        let mut app = Self::open(&cc.egui_ctx, folder, network)?;
+        let mut app = Self::open(&cc.egui_ctx, folder, outside)?;
         app.files = rfd::FileDialog::new().set_parent(cc);
         Ok(app)
     }
@@ -160,13 +188,13 @@ impl App {
     pub fn open(
         ctx: &egui::Context,
         folder: PathBuf,
-        network: Arc<dyn Network>,
+        outside: Outside,
     ) -> Result<Self, String> {
         let wake = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        let started = Worker::start(folder.join(DATA_FILE), network, wake);
+        let started = Worker::start(folder.join(DATA_FILE), outside, wake);
         let (worker, messages, opened) = started.map_err(|e| match e {
             StoreError::NewerFile => trf!(
                 "Tệp này do phiên bản mới hơn của {} tạo ra. Hãy cập nhật phần mềm. Tệp chưa bị \
@@ -191,6 +219,10 @@ impl App {
             sites: opened.sites,
             numbers: opened.numbers,
             data: SiteData::default(),
+            service: ServiceNow::default(),
+            watching: Watching::default(),
+            monitor_ui: Default::default(),
+            switching: false,
             connections: None,
             screen: Screen::Scan,
             running: None,
@@ -233,6 +265,8 @@ impl App {
     pub fn open_site(&mut self, id: i64) {
         self.settings.site = id;
         self.data = SiteData::default();
+        self.watching = Watching::default();
+        self.monitor_ui = Default::default();
         if self.running.is_none() {
             self.found.clear();
         }
@@ -256,6 +290,13 @@ impl App {
 
     pub fn is_scanning_here(&self) -> bool {
         self.running.as_ref().is_some_and(|r| r.site == self.settings.site)
+    }
+
+    /// The background service scans at this moment.
+    pub fn service_scans(&self) -> Option<usize> {
+        let service = &self.service.service;
+        let runs = crate::service::glance::state(service, now()) == State::Running;
+        (runs && service.total > 0).then(|| service.done * 100 / service.total)
     }
 
     /// Scans these addresses of the open site, after the questions that they raise.
@@ -375,6 +416,43 @@ impl App {
                     }
                     self.rows_old = true;
                 }
+                Msg::Service(service) => self.service = *service,
+                Msg::Watching(w) if w.site == self.settings.site => {
+                    self.watching = *w;
+                    self.monitor_ui.came();
+                }
+                Msg::Watching(_) => {}
+                Msg::History(h) if h.site == self.settings.site => {
+                    self.monitor_ui.history = Some(*h);
+                }
+                Msg::History(_) => {}
+                Msg::HistorySize(bytes) => self.monitor_ui.size = Some(bytes),
+                Msg::Switched { on, result, folder } => self.switched(on, result, folder),
+                Msg::Asked(what, result) => self.windows_answered(what, result),
+                Msg::Busy => {
+                    self.running = None;
+                    self.identifying = false;
+                    self.rows_old = true;
+                    let text = tr(
+                        "Dịch vụ nền đang quét. Hãy thử lại khi nó xong.",
+                        "The background service is scanning. Try again when it is done.",
+                    );
+                    self.toast(text, Tone::Neutral);
+                }
+                Msg::Sealed(Some(token)) => self.settings.telegram_token = token,
+                Msg::Sealed(None) => {
+                    let text = tr(
+                        "Windows không mã hoá được mã của bot, nên chưa lưu.",
+                        "Windows could not encrypt the token, so it is not saved.",
+                    );
+                    self.toast(text, Tone::Bad);
+                }
+                Msg::Tested(answer) => {
+                    if let Some(Dialog::Telegram(bot)) = &mut self.dialog {
+                        bot.answer = Some(answer);
+                    }
+                }
+                Msg::Go(wish) => self.wished(&wish),
                 Msg::Failed(e) => {
                     self.start_ui.creating = false;
                     let text = trf!("Không lưu hoặc đọc được dữ liệu: {}", "Data error: {}", e);
@@ -455,10 +533,53 @@ impl App {
         }
     }
 
+    fn switched(&mut self, on: bool, result: Result<(), String>, folder: PathBuf) {
+        self.folder = folder;
+        self.switching = false;
+        match result {
+            Ok(()) if on => {
+                self.toast(tr("Giám sát đã bật.", "Monitoring is on."), Tone::Good);
+            }
+            Ok(()) => self.toast(tr("Giám sát đã tắt.", "Monitoring is off."), Tone::Good),
+            Err(e) => self.toast(e, Tone::Bad),
+        }
+    }
+
+    fn windows_answered(&mut self, what: Asked, result: Result<(), String>) {
+        self.switching = false;
+        match (what, result) {
+            (_, Err(e)) => self.toast(e, Tone::Bad),
+            (Asked::Restart, _) => {
+                self.toast(tr("Dịch vụ nền đã chạy lại.", "The service runs again."), Tone::Good);
+            }
+            (Asked::Update, _) => {
+                self.toast(tr("Đã cập nhật dịch vụ nền.", "The service is updated."), Tone::Good);
+            }
+        }
+    }
+
+    /// The icon in the corner or a notice wants a screen, of the site that is watched.
+    fn wished(&mut self, wish: &str) {
+        let site = self.service.service.site;
+        let known = self.sites.iter().any(|s| s.id == site);
+        if known && site != self.settings.site && self.unsaved().is_none() {
+            self.open_site(site);
+        }
+        self.attempt(match wish {
+            "changes" => Then::Go(Screen::Changes),
+            "setup" => Then::Watch(monitor::View::Setup),
+            _ => Then::Watch(monitor::View::Overview),
+        });
+    }
+
     /// What is changed but not saved: its name, and why it cannot be saved as it is.
     pub fn unsaved(&self) -> Option<(String, Option<&'static str>)> {
         if let Some(customer) = self.book.lock().open.as_ref().and_then(|o| o.unsaved()) {
             return Some((customer.name.clone(), profiles::wrong(customer)));
+        }
+        if let Some(draft) = self.monitor_ui.changed(&self.watching) {
+            let name = tr("thiết lập giám sát", "the monitoring settings").to_string();
+            return Some((name, draft.read().err()));
         }
         if let Some((id, form)) = &self.devices_ui.form {
             let device = self.data.devices.iter().find(|d| d.id == *id)?;
@@ -472,6 +593,7 @@ impl App {
 
     pub fn save_edits(&mut self) {
         self.save_profile();
+        self.save_setup();
         if let Some((id, Ok(details))) = self.devices_ui.form.take().map(|(i, f)| (i, f.read())) {
             self.worker.save_details(self.settings.site, id, details.clone());
             // The table shows the new name at once; the answer of the worker says the same.
@@ -489,6 +611,7 @@ impl App {
     pub fn discard_edits(&mut self) {
         self.devices_ui.form = None;
         self.sites_ui.draft = None;
+        self.monitor_ui.draft = None;
         if let Some(open) = &mut self.book.lock().open {
             open.edit = None;
         }
@@ -532,6 +655,10 @@ impl App {
                 self.devices_ui.selected = Some(id);
                 self.devices_ui.filter = Default::default();
                 self.devices_ui.search.clear();
+            }
+            Then::Watch(view) => {
+                self.go(Screen::Monitor);
+                self.monitor_ui.view = view;
             }
             Then::Profile(goal) => {
                 self.go(Screen::Profiles);
@@ -592,6 +719,7 @@ impl App {
         let first = screen == Screen::Sites && self.sites.is_empty();
         let screen = if first { Screen::Start } else { screen };
         self.screen = screen;
+        self.monitor_ui.view = monitor::View::Overview;
         if screen == Screen::Start {
             self.start_ui = Default::default();
             self.start_ui.fill(self.connections.as_deref().unwrap_or_default());
@@ -624,6 +752,7 @@ impl App {
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| match self.screen {
             Screen::Scan => self.scan_screen(ui),
             Screen::Devices => self.devices_screen(ui),
+            Screen::Monitor => self.monitor_screen(ui),
             Screen::Changes => self.changes_screen(ui),
             Screen::Tools => self.tools_screen(ui),
             Screen::Profiles => self.profiles_screen(ui),
@@ -670,7 +799,7 @@ impl App {
             ui.add_space(10.0);
 
             ui.spacing_mut().item_spacing.y = 2.0;
-            let open = self.data.open.len();
+            let open = self.data.open.len() + self.open_incidents().count();
             let group = |ui: &mut Ui, text: &str| {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -684,6 +813,7 @@ impl App {
             let work = [
                 (S::Scan, icons::SCAN, Tile::Violet, tr("Quét mạng", "Scan"), 0),
                 (S::Devices, icons::DEVICES, Tile::Blue, tr("Thiết bị", "Devices"), 0),
+                (S::Monitor, icons::GAUGE, Tile::Orange, tr("Giám sát", "Monitoring"), 0),
                 (S::Changes, icons::BELL, Tile::Yellow, tr("Thay đổi", "Changes"), open),
                 (S::Tools, icons::PULSE, Tile::Teal, tr("Công cụ", "Tools"), 0),
             ];
@@ -708,7 +838,11 @@ impl App {
             group(ui, tr("QUẢN LÝ", "MANAGE"));
             manage.into_iter().for_each(|i| item(ui, i));
             if let Some(screen) = target {
-                self.attempt(Then::Go(screen));
+                // From the history of a device this goes back to the list.
+                self.attempt(match screen {
+                    S::Monitor => Then::Watch(monitor::View::Overview),
+                    screen => Then::Go(screen),
+                });
             }
 
             let bottom = ui.max_rect().with_min_y(edge.bottom() - 124.0).with_max_y(edge.bottom());
@@ -874,13 +1008,16 @@ mod tests {
     use crate::book::Ask;
     use crate::demo::Demo;
     use bsip_core::device::{Details, Device, State};
+    use crate::service::switch::tests::Fake;
+    use bsip_core::monitor::Goal;
     use bsip_core::site::Range;
     use bsip_core::store::Store;
     use bsip_core::target::parse_targets;
 
-    const SCREENS: [Screen; 8] = [
+    const SCREENS: [Screen; 9] = [
         Screen::Scan,
         Screen::Devices,
+        Screen::Monitor,
         Screen::Changes,
         Screen::Tools,
         Screen::Profiles,
@@ -893,6 +1030,16 @@ mod tests {
         ctx: egui::Context,
         folder: PathBuf,
         app: Option<App>,
+    }
+
+    /// A network and a Windows of its own; nothing leaves the test.
+    fn outside(folder: &std::path::Path, elsewhere: bool) -> Outside {
+        Outside {
+            network: Arc::new(Demo { elsewhere, quick: true }),
+            control: Arc::new(Fake::new(folder.join("shared"))),
+            post: Arc::new(crate::demo::Nowhere),
+            own: folder.into(),
+        }
     }
 
     impl Test {
@@ -915,8 +1062,7 @@ mod tests {
             drop(store);
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
-            let network = Arc::new(Demo { elsewhere, quick: true });
-            let app = App::open(&ctx, folder.clone(), network).unwrap();
+            let app = App::open(&ctx, folder.clone(), outside(&folder, elsewhere)).unwrap();
             Self { ctx, folder, app: Some(app) }
         }
 
@@ -1031,7 +1177,7 @@ mod tests {
             Dialog::Range { index: Some(0), range: Range::default() },
             Dialog::Vlan { index: None, number: "20".into(), vlan: Vlan::default() },
             Dialog::DeleteSite { site, typed },
-            Dialog::Handle { finding: 1, title, note: String::new() },
+            Dialog::Handle { what: Handled::Finding(1), title, note: String::new() },
             Dialog::Unsaved { then: Then::Close },
         ];
         for dialog in all {
@@ -1084,8 +1230,8 @@ mod tests {
         t.app = None;
         let file = t.folder.join(DATA_FILE);
         std::fs::write(&file, "this is no database, but it may be valuable").unwrap();
-        let network = Arc::new(Demo { elsewhere: false, quick: true });
-        let text = App::open(&t.ctx, t.folder.clone(), network).err().unwrap();
+        let outside = outside(&t.folder, false);
+        let text = App::open(&t.ctx, t.folder.clone(), outside).err().unwrap();
         let mut broken = dialogs::Broken::new(text, t.folder.clone());
         let mut output = Default::default();
         for _ in 0..3 {
@@ -1292,8 +1438,8 @@ mod tests {
         std::fs::remove_dir_all(&t.folder).unwrap();
         std::fs::create_dir_all(&t.folder).unwrap();
         crate::demo::fill(&t.folder.join(DATA_FILE)).unwrap();
-        let network = Arc::new(Demo { elsewhere: false, quick: true });
-        let mut app = App::open(&t.ctx, t.folder.clone(), network).unwrap();
+        let outside = outside(&t.folder, false);
+        let mut app = App::open(&t.ctx, t.folder.clone(), outside).unwrap();
         app.settings.english = true;
         t.app = Some(app);
         t.wait(|a| a.connections.is_some() && a.data.scans.len() == 3 && !a.rows.is_empty());
@@ -1470,5 +1616,144 @@ mod tests {
             // Without optimisation; the program people get is many times faster.
             assert!(each < Duration::from_millis(150), "{screen:?} takes {each:?}");
         }
+    }
+
+    /// The filled office, which is watched for a week.
+    fn watched(name: &str) -> Test {
+        let mut t = Test::new(name, false);
+        t.app = None;
+        std::fs::remove_dir_all(&t.folder).unwrap();
+        std::fs::create_dir_all(&t.folder).unwrap();
+        let file = t.folder.join(DATA_FILE);
+        crate::demo::fill(&file).unwrap();
+        crate::demo::fill_monitoring(&file, false).unwrap();
+        let outside = outside(&t.folder, false);
+        outside.control.start().unwrap();
+        let mut app = App::open(&t.ctx, t.folder.clone(), outside).unwrap();
+        app.settings.english = true;
+        t.app = Some(app);
+        t.wait(|a| a.watching.site != 0 && a.connections.is_some() && a.data.site != 0);
+        t
+    }
+
+    #[test]
+    fn monitoring_is_shown_and_its_settings_are_saved() {
+        use monitor::View;
+        let mut t = watched("monitor");
+        let site = t.app().settings.site;
+        t.app().go(Screen::Monitor);
+        t.frame();
+        let texts = t.frame();
+        for text in ["Running", "11 of 12", "NAS-BACKUP", "Lost 12 min", "Slow"] {
+            assert!(texts.iter().any(|x| x.contains(text)), "{text}: {texts:?}");
+        }
+        let nas = t.app().data.devices.iter().find(|d| d.name() == Some("NAS-BACKUP"));
+        let nas = nas.map(|d| Goal::Device(d.id)).unwrap();
+        t.app().attempt(Then::Watch(View::History(nas)));
+        t.wait(|a| a.monitor_ui.history.is_some());
+        t.frame();
+        let texts = t.frame();
+        for text in ["4 times", "41 min", "Lost now", "Show device"] {
+            assert!(texts.iter().any(|x| x.contains(text)), "{text}: {texts:?}");
+        }
+        for days in [1, 30, 90] {
+            t.app().monitor_ui.days = days;
+            t.wait(|a| a.monitor_ui.history.as_ref().is_some_and(|h| h.days == days));
+            t.frame();
+        }
+
+        t.app().attempt(Then::Watch(View::Setup));
+        t.frame();
+        assert!(t.app().unsaved().is_none(), "looking is no change");
+        t.app().edit_setup().monitor.every = 45;
+        t.app().attempt(Then::Go(Screen::Scan));
+        assert!(matches!(t.app().dialog, Some(Dialog::Unsaved { .. })));
+        t.app().dialog = None;
+        t.app().save_edits();
+        assert!(t.app().unsaved().is_none(), "it is on its way");
+        t.wait(|a| a.watching.monitor.every == 45 && a.monitor_ui.draft.is_none());
+        assert!(t.app().is_watched(), "it stays on");
+
+        // What was open of one site is not shown with another.
+        let other = t.app().sites.iter().map(|s| s.id).find(|id| *id != site).unwrap();
+        t.app().open_site(other);
+        assert!(t.app().watching.watches.is_empty() && t.app().monitor_ui.history.is_none());
+        t.app().go(Screen::Monitor);
+        t.frame();
+        assert!(t.frame().iter().any(|x| x == "Not turned on for this site"));
+    }
+
+    #[test]
+    fn incidents_are_handled_among_the_changes() {
+        let mut t = watched("incidents");
+        t.app().go(Screen::Changes);
+        let open = t.app().open_incidents().count();
+        assert!(open >= 3);
+        t.frame();
+        let texts = t.frame();
+        let nas = |t: &str| t.contains("NAS-BACKUP");
+        assert!(texts.iter().any(|x| nas(x)), "{texts:?}");
+        assert!(texts.iter().any(|x| x.contains("Show history")));
+        let first = t.app().open_incidents().next().unwrap().ids();
+        t.app().worker.handle_outages(first, "The plug".into());
+        t.wait(|a| a.open_incidents().count() == open - 1);
+        assert!(t.app().watching.incidents.iter().any(|i| i.outages[0].note == "The plug"));
+    }
+
+    #[test]
+    fn the_questions_of_monitoring_can_be_read_and_left() {
+        use monitor::asks::{Bot, Choice, Plan};
+        let mut t = watched("asks");
+        let site = t.app().settings.site;
+        let chosen = t.app().watching.devices();
+        let bot = Bot::of(&t.app().settings);
+        let all = [
+            Dialog::TurnOn { site, allowed: false },
+            Dialog::TurnOff { only: None, delete: false },
+            Dialog::TurnOff { only: Some(site), delete: false },
+            Dialog::Watched(Choice::of(&chosen)),
+            Dialog::Watched(Choice::default()),
+            Dialog::Schedule { index: None, form: Plan::default() },
+            Dialog::Schedule { index: Some(1), form: Plan::default() },
+            Dialog::Telegram(bot),
+        ];
+        // Names of the made-up office are Vietnamese; the texts around them are not.
+        let own: Vec<String> = t.app().sites.iter().map(|s| s.name.clone()).collect();
+        for dialog in all {
+            t.app().dialog = Some(dialog);
+            t.frame();
+            let with = t.frame();
+            let words = with.iter().filter(|x| !own.iter().any(|name| x.contains(name)));
+            let wrong = |x: &&String| vietnamese(x) && !x.contains(['“', '…']);
+            let wrong: Vec<_> = words.filter(wrong).collect();
+            assert!(wrong.is_empty(), "{wrong:?}");
+            let event = |pressed| egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            t.frame_with(vec![event(true), event(false)]);
+            assert!(t.app().dialog.is_none(), "Escape leaves it: {with:?}");
+        }
+        assert!(t.app().unsaved().is_none() && t.app().is_watched(), "nothing was done");
+    }
+
+    #[test]
+    fn wishes_from_outside_open_the_right_screen() {
+        let mut t = watched("wishes");
+        let site = t.app().settings.site;
+        let other = t.app().sites.iter().map(|s| s.id).find(|id| *id != site).unwrap();
+        t.app().open_site(other);
+        t.app().wished("changes");
+        assert_eq!((t.app().settings.site, t.app().screen), (site, Screen::Changes));
+        t.app().wished("setup");
+        assert_eq!(t.app().screen, Screen::Monitor);
+        assert_eq!(t.app().monitor_ui.view, monitor::View::Setup);
+        // What is not saved is not thrown away for a click in a notice.
+        t.app().edit_setup().monitor.every = 45;
+        t.app().wished("changes");
+        assert!(matches!(t.app().dialog, Some(Dialog::Unsaved { .. })));
     }
 }

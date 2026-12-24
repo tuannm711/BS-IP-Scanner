@@ -4,6 +4,8 @@
 use crate::i18n::now;
 use crate::network::Network;
 use crate::screens::tools::Target;
+use crate::service::control::{Control, Status as Installed};
+use crate::service::watch::{Post, SendError};
 use bsip_core::device::{Details, State};
 use bsip_core::identify::{observed, Clue, Field, Question};
 use bsip_core::mac::Mac;
@@ -16,14 +18,72 @@ use bsip_core::profile::{
 };
 use bsip_core::scan::Host;
 use bsip_core::site::{Range, Site, Vlan};
-use bsip_core::store::{Files, Status, Store, StoreError};
+use bsip_core::monitor::schedule::{How, Repeat, Schedule};
+use bsip_core::monitor::track::{Answer, Event};
+use bsip_core::monitor::{Goal, Hours, Monitor};
+use bsip_core::store::{Beat, Files, Sample, State as Watched, Status, Store, StoreError};
 use bsip_core::target::{parse_targets, COMMON_PORTS};
 use std::io;
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const GATEWAY: &str = "00:1D:AA:4F:12:08";
+
+/// Sends nothing, and is content.
+pub struct Nowhere;
+
+impl Post for Nowhere {
+    fn send(&self, _: &str, _: &str, _: &str) -> Result<(), SendError> {
+        Ok(())
+    }
+}
+
+/// A Windows that puts no service in.
+pub struct Windows {
+    home: PathBuf,
+    status: Mutex<Installed>,
+}
+
+impl Windows {
+    /// The filled office is watched from the start.
+    pub fn new(home: PathBuf) -> Self {
+        let kind = std::env::var("BSIP_DEMO").unwrap_or_default();
+        let status = match kind.as_str() {
+            "new" | "first" => Installed::NotInstalled,
+            _ => Installed::Running,
+        };
+        Self { home, status: Mutex::new(status) }
+    }
+
+    fn set(&self, status: Installed) -> Result<(), String> {
+        *self.status.lock().unwrap() = status;
+        Ok(())
+    }
+}
+
+impl Control for Windows {
+    fn status(&self) -> Installed {
+        *self.status.lock().unwrap()
+    }
+    fn home(&self) -> Option<PathBuf> {
+        Some(self.home.clone())
+    }
+    fn install(&self) -> Result<(), String> {
+        std::fs::create_dir_all(&self.home).map_err(|e| e.to_string())?;
+        self.set(Installed::Stopped)
+    }
+    fn remove(&self) -> Result<(), String> {
+        self.set(Installed::NotInstalled)
+    }
+    fn start(&self) -> Result<(), String> {
+        self.set(Installed::Running)
+    }
+    fn tray(&self, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 /// Last part of the address, MAC, name, open ports.
 type Entry = (u8, &'static str, &'static str, &'static [u16]);
@@ -243,6 +303,7 @@ pub fn from_env(folder: &Path) -> Option<Demo> {
         fill(&path).expect("the demonstration can be saved");
         if kind != "first" {
             fill_profiles(&path).expect("the demonstration can be saved");
+            fill_monitoring(&path, kind == "elsewhere").expect("the demonstration can be saved");
         }
     }
     Some(Demo { elsewhere: kind == "elsewhere", quick: false })
@@ -338,6 +399,107 @@ pub fn fill(path: &Path) -> bsip_core::store::Result<()> {
 
 /// A change of a profile that its history remembers.
 type Step = fn(&mut Profile);
+
+/// A week of monitoring the office: what was lost, how long ago it began and how long it took.
+pub fn fill_monitoring(path: &Path, elsewhere: bool) -> bsip_core::store::Result<()> {
+    const EVERY: i64 = 300;
+    const HOUR: i64 = 3_600;
+    let mut store = Store::open(path)?;
+    let sites = store.sites()?;
+    let site = sites.iter().find(|s| s.name == "Văn phòng chính").map_or(0, |s| s.id);
+    let devices = store.devices(site)?;
+    let id = |n: u8| devices.iter().find(|d| d.ip == ip(n)).map_or(0, |d| d.id);
+    store.save_monitor(site, &Monitor { on: true, ..Monitor::default() })?;
+    let often = Repeat::Often { every: 30, from: 7 * 60, to: 19 * 60, days: 0b011_1111 };
+    let plans = [
+        (How::Find, often, true),
+        (How::Full, Repeat::Daily { at: 18 * 60 }, true),
+        (How::Gentle, Repeat::Weekly { day: 6, at: 120 }, false),
+    ];
+    for (how, repeat, on) in plans {
+        let plan = Schedule { id: 0, on, how, range: String::new(), repeat };
+        store.save_schedule(site, &plan, now())?;
+    }
+    let work = [24, 120, 142];
+    let watched = [2, 10, 15, 21, 22, 24, 34, 50, 63, 109, 120, 142];
+    let hours = |n: &u8| if work.contains(n) { Hours::Work } else { Hours::Always };
+    let list: Vec<_> = watched.iter().map(|n| (id(*n), hours(n))).collect();
+    store.set_watched(site, &list)?;
+    let watches = store.watches(site)?;
+
+    let (end, minute) = (now() - 20, 60);
+    let nas = Goal::Device(id(15));
+    let lost = [
+        (nas, 12 * minute, i64::MAX),
+        (nas, 50 * HOUR, 15 * minute),
+        (nas, 98 * HOUR, 41 * minute),
+        (nas, 125 * HOUR, 7 * minute),
+        (Goal::Internet, 7 * HOUR, 7 * minute),
+        (Goal::Device(id(34)), 20 * HOUR, 5 * minute),
+        (Goal::Device(id(63)), 20 * HOUR, 5 * minute),
+        (Goal::Device(id(50)), 20 * HOUR, 5 * minute),
+    ];
+    let slow = (Goal::Device(id(63)), 40 * minute);
+    let first = end - 7 * 24 * HOUR;
+    let mut before = first;
+    for round in 1..=7 * 24 * HOUR / EVERY {
+        let time = first + round * EVERY;
+        // The computer slept for some hours.
+        if (60 * HOUR..69 * HOUR).contains(&(end - time)) {
+            before = time;
+            continue;
+        }
+        let (mut samples, mut events) = (vec![], vec![]);
+        for (i, w) in watches.iter().enumerate() {
+            if !w.hours.contains(crate::i18n::local_seconds(time)) {
+                continue;
+            }
+            let mut gone = false;
+            for (goal, ago, long) in lost {
+                let since = end - ago;
+                let until = since.saturating_add(long);
+                if goal != w.goal {
+                    continue;
+                }
+                gone |= (since..until).contains(&time);
+                if (before..time).contains(&since) {
+                    events.push((w.id, Event::Lost { since }));
+                }
+                if (before..time).contains(&until) {
+                    events.push((w.id, Event::Back { since, until }));
+                }
+            }
+            let since = end - slow.1;
+            let slowly = w.goal == slow.0 && time >= since;
+            if slowly && (before..time).contains(&since) {
+                events.push((w.id, Event::Slow { since }));
+            }
+            let wave = (round * round * 7 + round * 13 + i as i64 * 5) % 11;
+            let ms = match w.goal {
+                Goal::Internet => 12 + wave / 2,
+                Goal::Gateway => 1,
+                _ if slowly => 340 + 10 * wave,
+                _ if w.goal == nas => 4 + wave + if wave == 10 { 40 } else { 0 },
+                _ => 1 + wave / 3,
+            };
+            let answer = Answer { here: !gone, ms: (!gone).then_some(ms as u32) };
+            samples.push(Sample { watch: w.id, answer, slow: slowly, lost: gone });
+        }
+        store.save_round(time, EVERY, &samples, &events)?;
+        before = time;
+    }
+    let old = store.outages(site, first)?.into_iter().filter(|o| o.goal == nas);
+    let old: Vec<i64> = old.filter(|o| o.end.is_some()).map(|o| o.id).collect();
+    store.handle_outages(&old, "Đã đổi ổ cắm nguồn", now() - 26 * HOUR)?;
+
+    store.service_started(env!("CARGO_PKG_VERSION"), now() - 23 * HOUR)?;
+    let local = crate::i18n::local_seconds(now());
+    let next = Repeat::Daily { at: 18 * 60 }.next(local).map(|time| time - local + now());
+    let state = if elsewhere { Watched::Elsewhere } else { Watched::Running };
+    let next_scan = next.filter(|_| !elsewhere).map(|time| (time, How::Full));
+    // It would go silent after a minute; nobody writes the next one.
+    store.beat(now() + 90 * 24 * HOUR, Beat { state, site, next_scan, ..Beat::default() })
+}
 
 fn change_all(customer: &mut Customer, change: impl Fn(&mut Profile)) {
     customer.profiles.iter_mut().for_each(change);

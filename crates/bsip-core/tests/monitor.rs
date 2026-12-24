@@ -242,7 +242,8 @@ fn window_and_service_share_one_file() {
     service.beat(T0 + 7, beat).unwrap();
     service.bump().unwrap();
     let s = window.service().unwrap();
-    assert_eq!((s.version.as_str(), s.started, s.alive, s.state), ("0.1.0", T0, T0 + 7, State::Running));
+    assert_eq!((s.version.as_str(), s.state), ("0.1.0", State::Running));
+    assert_eq!((s.started, s.alive), (T0, T0 + 7));
     assert_eq!((s.site, s.done, s.total, s.next_scan, s.revision), (site, 3, 9, next_scan, 1));
     assert_eq!((s.paused_until, s.silent_until, s.word.len()), (500, 600, 32));
 }

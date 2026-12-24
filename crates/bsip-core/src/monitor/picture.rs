@@ -25,7 +25,13 @@ pub enum Slot {
 }
 
 /// The time from `from` in `count` slots of `length` seconds.
-pub fn strip(from: i64, length: i64, count: usize, spans: &[Span], outages: &[Outage]) -> Vec<Slot> {
+pub fn strip(
+    from: i64,
+    length: i64,
+    count: usize,
+    spans: &[Span],
+    outages: &[Outage],
+) -> Vec<Slot> {
     let mut out = vec![Slot::NotMeasured; count];
     let slots = |start: i64, end: i64| {
         let first = (start - from).div_euclid(length).max(0);
@@ -126,7 +132,8 @@ mod tests {
     fn numbers_and_lines() {
         let spans = [span(0, 0, 10), span(60, 60, 30), span(600, 0, 20)];
         let n = Numbers::of(&spans);
-        assert_eq!((n.present, n.average_ms, n.max_ms), (Some(1.0 - 1.0 / 3.0), Some(20.0), Some(30)));
+        assert_eq!(n.present, Some(1.0 - 1.0 / 3.0));
+        assert_eq!((n.average_ms, n.max_ms), (Some(20.0), Some(30)));
         assert_eq!(Numbers::of(&[]), Numbers::default());
         assert_eq!(line(0, 120, 6, &spans), [Some(20.0), None, None, None, None, Some(20.0)]);
         let two = [vec![Slot::Present, Slot::Lost], vec![Slot::Slow, Slot::Present]];

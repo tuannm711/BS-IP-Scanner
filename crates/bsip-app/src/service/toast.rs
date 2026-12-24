@@ -50,27 +50,20 @@ fn runtime() -> Option<&'static Runtime> {
             if library.is_null() {
                 return None;
             }
+            type Any = unsafe extern "system" fn() -> isize;
+            type Start = unsafe extern "system" fn(i32) -> HRESULT;
+            type MakeText = unsafe extern "system" fn(*const u16, u32, *mut Text) -> HRESULT;
+            type FreeText = unsafe extern "system" fn(Text) -> HRESULT;
+            type Activate = unsafe extern "system" fn(Text, *mut Object) -> HRESULT;
+            type Factory = unsafe extern "system" fn(Text, *const GUID, *mut Object) -> HRESULT;
             let find = |name: &[u8]| GetProcAddress(library, name.as_ptr());
             use std::mem::transmute;
             Some(Runtime {
-                start: transmute::<_, unsafe extern "system" fn(i32) -> HRESULT>(find(
-                    b"RoInitialize\0",
-                )?),
-                make_text: transmute::<
-                    _,
-                    unsafe extern "system" fn(*const u16, u32, *mut Text) -> HRESULT,
-                >(find(b"WindowsCreateString\0")?),
-                free_text: transmute::<_, unsafe extern "system" fn(Text) -> HRESULT>(find(
-                    b"WindowsDeleteString\0",
-                )?),
-                activate: transmute::<
-                    _,
-                    unsafe extern "system" fn(Text, *mut Object) -> HRESULT,
-                >(find(b"RoActivateInstance\0")?),
-                factory: transmute::<
-                    _,
-                    unsafe extern "system" fn(Text, *const GUID, *mut Object) -> HRESULT,
-                >(find(b"RoGetActivationFactory\0")?),
+                start: transmute::<Any, Start>(find(b"RoInitialize\0")?),
+                make_text: transmute::<Any, MakeText>(find(b"WindowsCreateString\0")?),
+                free_text: transmute::<Any, FreeText>(find(b"WindowsDeleteString\0")?),
+                activate: transmute::<Any, Activate>(find(b"RoActivateInstance\0")?),
+                factory: transmute::<Any, Factory>(find(b"RoGetActivationFactory\0")?),
             })
         }
     };

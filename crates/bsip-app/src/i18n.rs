@@ -111,11 +111,21 @@ pub fn when_short(time: i64, now: i64) -> String {
     }
 }
 
-/// `15:48`, `22:10 hôm qua`, `19/12 02:10`: a time inside a sentence.
+/// How much of a time, `99,2%`. It is never rounded up: 100% means always.
+pub fn share(part: f64) -> String {
+    let tenths = (part * 1_000.0 + 1e-6).floor() as i64;
+    match tenths % 10 {
+        0 => format!("{}%", tenths / 10),
+        rest => format!("{}{}{rest}%", tenths / 10, tr(",", ".")),
+    }
+}
+
+/// `15:48`, `22:10 hôm qua`, `02:00 ngày mai`, `19/12 02:10`: a time inside a sentence.
 pub fn moment(time: i64, now: i64) -> String {
     match days_ago(time, now) {
         0 => clock(time),
         1 => trf!("{} hôm qua", "{} yesterday", clock(time)),
+        -1 => trf!("{} ngày mai", "{} tomorrow", clock(time)),
         _ => local(time).format("%d/%m %H:%M").to_string(),
     }
 }

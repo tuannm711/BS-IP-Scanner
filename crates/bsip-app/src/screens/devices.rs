@@ -1,6 +1,7 @@
 //! The Devices screen: everything ever seen at the site, and what the user knows about it.
 
 use super::about::{self, confidence_name, kind_icon, kind_name, kind_text, vendor_text};
+use super::monitor::View;
 use super::{line, menu, name_of, no_match, split};
 use crate::app::{App, Then};
 use crate::i18n::{date, now, tr, when_short};
@@ -9,6 +10,8 @@ use crate::theme::{self, pal, Basis, Column, Kind, MenuItem, Tone};
 use crate::{icons, trf};
 use bsip_core::device::{Details, State};
 use bsip_core::identify::{Confidence, Kind as IdKind};
+use bsip_core::monitor::incident::Kind as Lasting;
+use bsip_core::monitor::{Goal, Hours, MAX_WATCHED};
 use eframe::egui::{self, pos2, vec2, CornerRadius, Frame, Margin, Rect, Sense, Ui};
 use std::collections::HashSet;
 
@@ -304,6 +307,7 @@ impl App {
         let typed = self.devices_ui.form.take().filter(|(id, _)| *id == device.id);
         let mut form = typed.map_or_else(|| saved.clone(), |(_, form)| form);
 
+        let mut watch = None;
         theme::page(ui, inner, "form", |ui| {
             let width = ui.available_width();
             let (label, tone) = theme::state_badge(row.state);
@@ -356,6 +360,10 @@ impl App {
                 }
             });
             ui.add_space(4.0);
+            if self.is_watched() {
+                watch = self.watch_card(ui, device.id);
+                ui.add_space(4.0);
+            }
             let title = tr("Thông tin bạn ghi", "What you know");
             theme::label(ui, title, theme::semi(14.0), p.text);
             let field = |ui: &mut Ui, label: &str, value: &mut String, width: f32| {
@@ -409,9 +417,87 @@ impl App {
             });
         });
         self.devices_ui.form = (changed && !discard).then_some((device.id, form));
+        match watch {
+            Some(Watching::History) => {
+                let goal = Goal::Device(device.id);
+                self.attempt(Then::Watch(View::History(goal)));
+            }
+            Some(Watching::Set(on)) => {
+                let mut all = self.watching.devices();
+                all.retain(|(id, _)| *id != device.id);
+                if on {
+                    all.push((device.id, Hours::Always));
+                }
+                self.worker.set_watched(self.settings.site, all);
+            }
+            None => {}
+        }
         if save {
             self.save_edits();
         }
+    }
+}
+
+/// What the user wants to do about watching the device.
+enum Watching {
+    History,
+    Set(bool),
+}
+
+impl App {
+    /// How the device was connected in the last 24 hours.
+    fn watch_card(&self, ui: &mut Ui, id: i64) -> Option<Watching> {
+        let (p, w) = (pal(), &self.watching);
+        let watch = w.watch(Goal::Device(id));
+        let mut wish = None;
+        let frame = Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(10));
+        frame.inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let width = ui.available_width();
+            let (head, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+            let title = tr("Theo dõi liên tục", "Watch all the time");
+            let at = head.left_center();
+            theme::text(ui.painter(), at, width - 50.0, title, theme::semi(12.5), p.text);
+            let mut on = watch.is_some();
+            let room = on || w.devices().len() < MAX_WATCHED;
+            theme::at_right(ui, head, |ui| {
+                ui.add_enabled_ui(room, |ui| theme::toggle(ui, &mut on));
+            });
+            if on != watch.is_some() {
+                wish = Some(Watching::Set(on));
+            }
+            let Some(watch) = watch else { return };
+            let (line, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+            let text = tr("24 giờ qua", "24 hours");
+            let at = line.left_center();
+            theme::text(ui.painter(), at, 120.0, text, theme::regular(12.5), p.text2);
+            let text = match w.numbers.get(&watch.id).and_then(|n| n.present) {
+                Some(part) => trf!("Có mặt {}", "Present {}", crate::i18n::share(part)),
+                None => tr("Chưa đo", "Not measured").into(),
+            };
+            let x = line.right() - theme::width_of(ui, &text, theme::semi(12.5));
+            theme::text(ui.painter(), pos2(x, at.y), 200.0, &text, theme::semi(12.5), p.text);
+            let (bars, _) = ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
+            let slots = w.strips.get(&watch.id).map_or(&[][..], |s| s);
+            super::monitor::strip(ui, ui.id().with("strip"), bars, w.from, slots);
+            if let Some(o) = w.lasting(watch.id, Lasting::Lost) {
+                let now = crate::i18n::now();
+                let text = trf!(
+                    "Mất kết nối từ {}, đã {}",
+                    "Lost since {}, for {}",
+                    crate::i18n::moment(o.start, now),
+                    crate::i18n::how_long(now - o.start)
+                );
+                theme::label(ui, &text, theme::regular(12.5), Tone::Bad.colors().1);
+            }
+            ui.add_space(4.0);
+            let label = tr("Xem lịch sử kết nối", "Show the history");
+            let button = theme::button(Kind::Soft, label).icon(icons::HISTORY).width(width);
+            if ui.add(button).clicked() {
+                wish = Some(Watching::History);
+            }
+        });
+        wish
     }
 }
 

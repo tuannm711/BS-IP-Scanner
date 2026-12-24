@@ -1,6 +1,6 @@
 //! The state of monitoring in a few words, for the icon in the corner as well as for the window.
 
-use crate::i18n::{how_long, now, tr};
+use crate::i18n::{how_long, tr};
 use crate::trf;
 use bsip_core::monitor::incident::Kind;
 use bsip_core::monitor::Goal;
@@ -100,15 +100,12 @@ impl Glance {
         }
         Ok(glance)
     }
-
-    pub fn now(store: &Store) -> Self {
-        Self::read(store, now()).unwrap_or_default()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::now;
 
     #[test]
     fn a_silent_service_does_not_run() {

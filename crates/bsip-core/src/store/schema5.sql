@@ -97,6 +97,7 @@ CREATE TABLE service (
     next_scan INTEGER NOT NULL DEFAULT 0,
     next_how TEXT NOT NULL DEFAULT '',
     revision INTEGER NOT NULL DEFAULT 0,
+    checked INTEGER NOT NULL DEFAULT 0,
     paused_until INTEGER NOT NULL DEFAULT 0,
     silent_until INTEGER NOT NULL DEFAULT 0,
     scan_wanted INTEGER NOT NULL DEFAULT 0,

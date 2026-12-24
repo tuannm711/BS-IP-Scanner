@@ -723,7 +723,10 @@ impl Service {
                         Goal::Gateway => "Gateway".to_string(),
                         Goal::Device(id) => {
                             let who = ids.iter().position(|d| *d == id).map(|n| &who[n]);
-                            let pick = |w: &Who| if is_far { w.far.clone() } else { w.near.clone() };
+                            let pick = |w: &Who| match is_far {
+                                true => w.far.clone(),
+                                false => w.near.clone(),
+                            };
                             who.and_then(pick).unwrap_or_else(|| {
                                 tr("Một thiết bị chưa rõ tên", "A device without a name").into()
                             })
@@ -1338,7 +1341,8 @@ mod tests {
     #[test]
     fn telegram_gets_every_message_once_and_no_address() {
         let mut t = Test::new("telegram");
-        for (key, value) in [("telegram", "1"), ("telegram_to", "42"), ("telegram_token", "sealed")] {
+        let all = [("telegram", "1"), ("telegram_to", "42"), ("telegram_token", "sealed")];
+        for (key, value) in all {
             t.window.set_setting(key, value).unwrap();
         }
         t.fake.world().answer = Some(SendError::NotReached);

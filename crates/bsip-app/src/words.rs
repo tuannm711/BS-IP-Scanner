@@ -213,7 +213,9 @@ impl Fact {
     /// not leave this computer.
     fn text(&self, far: bool, now: i64) -> (String, String) {
         let list = |who: &[Who]| who_list(who, far);
-        let since = |time: i64| trf!("Không trả lời từ {}.", "No answer since {}.", moment(time, now));
+        let since = |time: i64| {
+            trf!("Không trả lời từ {}.", "No answer since {}.", moment(time, now))
+        };
         let gone = |from: i64, to: i64| {
             let long = how_long(to - from);
             trf!("Mất {}, từ {}.", "Gone for {}, from {}.", long, from_to(from, to, now))

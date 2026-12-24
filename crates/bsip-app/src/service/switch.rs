@@ -77,7 +77,7 @@ pub fn turn_on(control: &dyn Control, store: Store, path: &Path) -> Switched {
         }
         (place, store) = (to.clone(), Store::open(&to));
     }
-    // Without the icon there are no notices of Windows, but everything else works.
+    // The program of the icon runs even when the user hides the icon: it also shows the notices.
     let result = control.start().and_then(|()| control.tray(true));
     Switched { store, path: place, result }
 }
@@ -92,7 +92,7 @@ pub fn update(control: &dyn Control) -> Result<(), String> {
 }
 
 /// Takes the service out and brings the data back to the folder of the user.
-pub fn turn_off(control: &dyn Control, store: Store, path: &Path, own: &Path) -> Switched {
+pub fn turn_off(control: &dyn Control, store: Store, (path, own): (&Path, &Path)) -> Switched {
     let stay = |store, result| Switched { store, path: path.into(), result };
     let _ = control.tray(false);
     if let Err(e) = control.remove() {
@@ -218,7 +218,7 @@ pub mod tests {
         assert_eq!(on.path, t.fake.home.join(DATA_FILE));
         assert!(!t.own.join(DATA_FILE).exists());
         std::fs::write(t.fake.home.join(super::super::log::FILE), "x").unwrap();
-        let off = turn_off(&t.fake, on.store.unwrap(), &on.path, &t.own);
+        let off = turn_off(&t.fake, on.store.unwrap(), (&on.path, &t.own));
         assert_eq!((off.result.clone(), mark(&off)), (Ok(()), Some("mine".into())));
         assert_eq!(off.path, t.own.join(DATA_FILE));
         assert!(!t.fake.home.exists(), "nothing is left behind");
@@ -235,7 +235,7 @@ pub mod tests {
         assert_eq!(on.path, t.own.join(DATA_FILE));
         *t.fake.refuse.lock().unwrap() = Some("remove");
         let on = t.on(on.store.unwrap());
-        let off = turn_off(&t.fake, on.store.unwrap(), &on.path, &t.own);
+        let off = turn_off(&t.fake, on.store.unwrap(), (&on.path, &t.own));
         assert_eq!((off.result.clone(), mark(&off)), (Err("no".into()), Some("mine".into())));
         assert_eq!(off.path, t.fake.home.join(DATA_FILE));
         assert_eq!(t.fake.asked.lock().unwrap().last(), Some(&"tray"), "the icon is back");

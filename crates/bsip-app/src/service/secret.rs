@@ -42,7 +42,7 @@ pub fn seal(text: &str) -> Option<String> {
 }
 
 pub fn reveal(sealed: &str) -> Option<Zeroizing<String>> {
-    if sealed.is_empty() || sealed.len() % 2 != 0 || !sealed.is_ascii() {
+    if sealed.is_empty() || !sealed.len().is_multiple_of(2) || !sealed.is_ascii() {
         return None;
     }
     let digits = |i| u8::from_str_radix(&sealed[i..i + 2], 16).ok();

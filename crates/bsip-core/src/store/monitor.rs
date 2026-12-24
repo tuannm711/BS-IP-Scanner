@@ -119,6 +119,8 @@ pub struct Service {
     pub state: State,
     /// The site it watches now.
     pub site: i64,
+    /// When it asked all targets last.
+    pub checked: i64,
     /// How far its scan is; `total` is 0 without one.
     pub done: usize,
     pub total: usize,
@@ -406,6 +408,7 @@ impl Store {
             ))?
             .execute([watch, hour])?;
         }
+        tx.execute("UPDATE service SET checked = ?1", [now])?;
         tx.commit()?;
         Ok(())
     }
@@ -646,6 +649,7 @@ impl Store {
                 alive: r.get("alive")?,
                 state: State::ALL.into_iter().find(|s| s.code() == state).unwrap_or_default(),
                 site: r.get("site_id")?,
+                checked: r.get("checked")?,
                 done: done as usize,
                 total: total as usize,
                 next_scan: how(&r.get::<_, String>("next_how")?).map(|how| (next_scan, how)),

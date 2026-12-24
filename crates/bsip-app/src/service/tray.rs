@@ -250,7 +250,12 @@ impl Tray {
     }
 
     /// The old kind of notice, without buttons, for when the new one does not work.
-    fn balloon(&self, notice: &Notice) {
+    /// It hangs on the icon, so a hidden icon comes back until the next look at the data.
+    fn balloon(&mut self, notice: &Notice) {
+        if self.shown.is_none() {
+            self.wanted = true;
+            self.show();
+        }
         let mut data = self.data();
         data.uFlags = NIF_INFO;
         data.dwInfoFlags = NIIF_NONE;

@@ -10,7 +10,7 @@ mod internet;
 mod items;
 mod network;
 mod overview;
-mod parts;
+pub mod parts;
 mod past;
 mod ways;
 

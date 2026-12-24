@@ -6,6 +6,7 @@ pub mod compare;
 pub mod devices;
 pub mod dialogs;
 pub mod menu;
+pub mod monitor;
 pub mod profiles;
 pub mod scan;
 pub mod settings;
@@ -54,6 +55,51 @@ fn foot(ui: &Ui, inner: Rect, text: &str, tone: Tone) -> Rect {
         ui.interact(bar, ui.id().with(("foot", text)), Sense::hover()).on_hover_text(text);
     }
     above
+}
+
+/// A coloured line of two texts at the top of a screen. True when its button is clicked.
+fn banner_box(
+    ui: &mut Ui,
+    rest: &mut Rect,
+    (icon, (bg, fg)): (Icon, (Color32, Color32)),
+    (title, text): (&str, &str),
+    button: Option<theme::Button>,
+) -> bool {
+    let rect = line(rest, 58.0, 14.0);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+    theme::icon(ui.painter(), icon, rect.left_center() + vec2(25.0, 0.0), 17.0, fg);
+    let mut room = rect.width() - 62.0;
+    let mut clicked = false;
+    if let Some(button) = button {
+        theme::at_right(ui, rect.shrink2(vec2(16.0, 0.0)), |ui| {
+            clicked = ui.add(button).clicked();
+            room = ui.min_rect().left() - rect.left() - 62.0;
+        });
+    }
+    let at = rect.left_center() + vec2(46.0, 0.0);
+    theme::text(ui.painter(), at - vec2(0.0, 10.0), room, title, theme::semi(13.5), fg);
+    let font = theme::regular(12.5);
+    let painted = theme::text(ui.painter(), at + vec2(0.0, 10.0), room, text, font, fg);
+    if painted.width() > room - 14.0 {
+        ui.interact(painted, ui.id().with(("banner", title)), Sense::hover()).on_hover_text(text);
+    }
+    clicked
+}
+
+/// The title of a screen with some words behind it, and its buttons at the right.
+fn title_line(ui: &mut Ui, head: Rect, title: &str, about: &str, buttons: impl FnOnce(&mut Ui)) {
+    let mut start = head.right();
+    theme::at_right(ui, head, |ui| {
+        buttons(ui);
+        start = ui.min_rect().left();
+    });
+    theme::at(ui, head, |ui| theme::title(ui, title));
+    let x = theme::width_of(ui, title, theme::bold(25.0)) + 14.0;
+    let at = head.left_center() + vec2(x, 2.0);
+    let room = start - at.x - 16.0;
+    if room > 60.0 {
+        theme::text(ui.painter(), at, room, about, theme::regular(13.0), pal().text2);
+    }
 }
 
 /// What stands in a card that has nothing to list. True when its button is clicked.

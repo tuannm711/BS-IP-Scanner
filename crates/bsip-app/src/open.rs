@@ -80,6 +80,20 @@ pub fn typed_web(text: &str) -> Option<String> {
     Some(if rest.is_some() { text.into() } else { format!("https://{text}") })
 }
 
+/// A path as people know it, without the name of the user.
+pub fn shown(path: &Path) -> String {
+    let own = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+    match path.strip_prefix(&own) {
+        Ok(rest) if !own.is_empty() => format!("%LOCALAPPDATA%\\{}", rest.display()),
+        _ => path.display().to_string(),
+    }
+}
+
+/// A text file, shown and not run.
+pub fn text(path: &Path) {
+    start(windows("System32\\notepad.exe").arg(path));
+}
+
 pub fn folder(path: &Path) {
     start(windows("explorer.exe").arg(path));
 }

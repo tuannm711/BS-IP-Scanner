@@ -26,6 +26,7 @@ mod sheet;
 mod shot;
 mod theme;
 mod titlebar;
+mod watching;
 mod words;
 mod worker;
 
@@ -129,10 +130,21 @@ fn window() -> eframe::Result<()> {
     let folder = data_folder();
     #[allow(unused_mut)]
     let mut network: Arc<dyn network::Network> = Arc::new(network::WindowsNetwork);
+    #[allow(unused_mut)]
+    let mut control: Arc<dyn service::control::Control> =
+        match std::env::var_os("BSIP_DATA_DIR") {
+            Some(_) => Arc::new(service::control::Never),
+            None => Arc::new(service::install::Windows),
+        };
+    #[allow(unused_mut)]
+    let mut post: Arc<dyn service::watch::Post> = Arc::new(service::telegram::Telegram);
     #[cfg(debug_assertions)]
     if let Some(demo) = demo::from_env(&folder) {
         network = Arc::new(demo);
+        control = Arc::new(demo::Windows::new(folder.join("shared")));
+        post = Arc::new(demo::Nowhere);
     }
+    let outside = worker::Outside { network, control, post, own: own_folder() };
     let viewport = egui::ViewportBuilder::default()
         .with_title(NAME)
         .with_decorations(false)
@@ -144,7 +156,7 @@ fn window() -> eframe::Result<()> {
         NAME,
         options,
         Box::new(|cc| {
-            Ok(match app::App::new(cc, folder.clone(), network) {
+            Ok(match app::App::new(cc, folder.clone(), outside) {
                 Ok(app) => Box::new(app) as Box<dyn eframe::App>,
                 Err(text) => Box::new(screens::dialogs::Broken::new(text, folder)),
             })
