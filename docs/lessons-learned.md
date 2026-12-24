@@ -12,3 +12,9 @@
 
 - **Problem:** `cargo fmt` fails on this toolchain.
 - **Lesson:** keep lines within 100 characters by hand, and do not make `cargo fmt` a check.
+
+## L-03: the IEEE site refuses a script that claims to be a browser
+
+- **Problem:** `update-oui.ps1` sent `Mozilla/5.0` as its name and got "Request Rejected".
+- **Fix:** the script no longer changes its user agent; the download then works.
+- **Lesson:** a tool says what it is. If a site still refuses, download the lists by hand and use `-From`.

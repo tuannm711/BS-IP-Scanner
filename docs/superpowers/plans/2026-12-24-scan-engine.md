@@ -607,7 +607,7 @@ if (-not $From) {
     $temp = Join-Path ([IO.Path]::GetTempPath()) "sis-oui-$PID"
     New-Item -ItemType Directory -Path $temp | Out-Null
     foreach ($name in $lists.Keys) {
-        Invoke-WebRequest "https://standards-oui.ieee.org/$($lists[$name])" -OutFile (Join-Path $temp $name) -UserAgent 'Mozilla/5.0'
+        Invoke-WebRequest "https://standards-oui.ieee.org/$($lists[$name])" -OutFile (Join-Path $temp $name)
     }
     $From = $temp
 }
