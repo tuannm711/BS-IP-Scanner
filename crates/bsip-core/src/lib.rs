@@ -9,6 +9,7 @@ pub mod findings;
 pub mod identify;
 pub mod identity;
 pub mod mac;
+pub mod monitor;
 pub mod net;
 pub mod netbios;
 pub mod oui;

@@ -141,6 +141,7 @@ pub enum Tile {
     Grey,
     Teal,
     Green,
+    Orange,
 }
 
 impl Tile {
@@ -153,6 +154,7 @@ impl Tile {
             Tile::Grey => ((0xEEF0F6, 0x5B6283), (0x26283A, 0x8489A2)),
             Tile::Teal => ((0xDDF7F1, 0x0F9488), (0x13343B, 0x3FB5AA)),
             Tile::Green => ((0xDFF6E6, 0x15803D), (0x17362B, 0x4DBB74)),
+            Tile::Orange => ((0xFFEBDD, 0xEA6A0C), (0x43291C, 0xF08A3C)),
         };
         let (bg, fg) = if pal().dark { dark } else { light };
         (hex(bg), hex(fg))
@@ -325,7 +327,8 @@ pub fn h2(ui: &mut Ui, text: &str) {
 }
 
 pub fn note(ui: &mut Ui, text: &str) {
-    label(ui, text, regular(13.0), pal().text2);
+    // Columns stretch their lines; words must keep their distance.
+    ui.vertical(|ui| label(ui, text, regular(13.0), pal().text2));
 }
 
 /// The label above a field.

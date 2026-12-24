@@ -1,0 +1,1428 @@
+//! The work of the service: rounds of questions, scans by schedule, and what to tell. Everything
+//! that waits for the network runs on threads of its own; this one owns the database.
+
+use super::log::Log;
+use super::place::{Finder, Place};
+use crate::i18n::{local_seconds, set_english, tr};
+use crate::network::{connections, Connection, Network};
+use crate::run::{identities, known, run_scan, End, Finish, Step};
+use crate::settings::Settings;
+use crate::trf;
+use crate::words::{self, tells_address, Fact, Who};
+use bsip_core::findings;
+use bsip_core::mac::Mac;
+use bsip_core::monitor::incident::{incidents, Kind as Lasting, What};
+use bsip_core::monitor::notice::{is_quiet, Kind};
+use bsip_core::monitor::schedule::{minute, How, Schedule};
+use bsip_core::monitor::track::{Answer, Event, Limits, Track};
+use bsip_core::monitor::{Goal, Monitor, Watch};
+use bsip_core::probe::Prober;
+use bsip_core::scan::{Phase, StopFlag};
+use bsip_core::site::Site;
+use bsip_core::store::{Beat, Notice, Sample, State, Store, StoreError, Way};
+use bsip_core::target::{is_internal, parse_targets};
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Seconds between two looks at the network this computer is in.
+const LOOK_EVERY: i64 = 15;
+const BEAT_EVERY: i64 = 10;
+const CLEAN_EVERY: i64 = 86_400;
+/// So many targets are asked at the same time.
+const TOGETHER: usize = 64;
+const PING: Duration = Duration::from_secs(1);
+/// How long to wait after Telegram could not be reached, and after it said no.
+const SEND_AGAIN: i64 = 60;
+const REFUSED_AGAIN: i64 = 900;
+/// The topic of everything that the list of outages can say better at the end of quiet hours.
+pub const OUTAGES: &str = "outages";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendError {
+    /// Telegram answered, and said no. Its words, without the token.
+    Refused(String),
+    NotReached,
+}
+
+/// Sends messages to Telegram.
+pub trait Post: Send + Sync {
+    fn send(&self, token: &str, to: &str, text: &str) -> Result<(), SendError>;
+}
+
+/// What the service needs from outside.
+#[derive(Clone)]
+pub struct Outside {
+    pub network: Arc<dyn Network>,
+    pub post: Arc<dyn Post>,
+    /// Decrypts the token of the bot.
+    pub reveal: fn(&str) -> Option<zeroize::Zeroizing<String>>,
+}
+
+/// One question of a round.
+#[derive(Debug, Clone, Copy)]
+struct Question {
+    watch: i64,
+    ip: Ipv4Addr,
+    mac: Option<Mac>,
+    /// Outside of this network: only a ping can reach it.
+    far: bool,
+}
+
+enum Done {
+    Looked(Vec<Connection>),
+    Asked { site: i64, time: i64, answers: Vec<(i64, Answer)> },
+    Step(Step),
+    Scanned(Box<Finish>),
+    Sent(Vec<(i64, Result<(), SendError>)>),
+}
+
+struct Scan {
+    site: i64,
+    stop: StopFlag,
+    how: How,
+    /// Of all parts of the scan together, in percent.
+    done: usize,
+    claimed: i64,
+}
+
+/// Everything about the site that is watched now.
+struct Plan {
+    site: Site,
+    monitor: Monitor,
+    watches: Vec<Watch>,
+    schedules: Vec<(Schedule, i64)>,
+    devices: HashMap<i64, (Ipv4Addr, Option<Mac>)>,
+}
+
+pub struct Service {
+    store: Store,
+    outside: Outside,
+    log: Log,
+    tx: Sender<Done>,
+    rx: Receiver<Done>,
+    settings: Settings,
+    /// Sites that are turned on.
+    sites: Vec<Site>,
+    plan: Option<Plan>,
+    paused_until: i64,
+    silent_until: i64,
+    /// Of the database, to see what others changed.
+    version: Option<i64>,
+    finder: Finder,
+    place: Option<Place>,
+    looking: bool,
+    next_look: i64,
+    asking: bool,
+    next_round: i64,
+    tracks: HashMap<i64, Track>,
+    scan: Option<Scan>,
+    sending: bool,
+    next_send: i64,
+    /// Something may have been kept back in the quiet hours.
+    held: bool,
+    beat: Beat,
+    next_beat: i64,
+    next_clean: i64,
+    last_tick: i64,
+}
+
+impl Service {
+    pub fn new(store: Store, outside: Outside, log: Log, now: i64) -> Result<Self, StoreError> {
+        store.service_started(env!("CARGO_PKG_VERSION"), now)?;
+        // Nobody else scans as the service, so an old claim is one of a crash.
+        store.release_scan()?;
+        let (tx, rx) = channel();
+        Ok(Self {
+            store,
+            outside,
+            log,
+            tx,
+            rx,
+            settings: Settings::default(),
+            sites: vec![],
+            plan: None,
+            paused_until: 0,
+            silent_until: 0,
+            version: None,
+            finder: Finder::default(),
+            place: None,
+            looking: false,
+            next_look: 0,
+            asking: false,
+            next_round: 0,
+            tracks: HashMap::new(),
+            scan: None,
+            sending: false,
+            next_send: 0,
+            held: true,
+            beat: Beat::default(),
+            next_beat: 0,
+            next_clean: 0,
+            last_tick: 0,
+        })
+    }
+
+    /// Works until something comes from `stop`, or it is dropped.
+    pub fn run(mut self, stop: &Receiver<()>) {
+        self.log.write(tr("Dịch vụ bắt đầu chạy.", "The service has started."));
+        let mut trouble = None;
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            stop.recv_timeout(Duration::from_secs(1))
+        {
+            let answer = self.tick(crate::i18n::now()).err().map(|e| e.to_string());
+            // The same trouble every second is one line.
+            if answer != trouble {
+                if let Some(e) = &answer {
+                    self.log.write(&trf!("Lỗi dữ liệu: {}", "Data error: {}", e));
+                }
+                trouble = answer;
+            }
+        }
+        self.end(crate::i18n::now());
+        self.log.write(tr("Dịch vụ dừng.", "The service has stopped."));
+    }
+
+    /// Saves what the running scan has found and says goodbye.
+    fn end(&mut self, now: i64) {
+        if let Some(scan) = &self.scan {
+            scan.stop.stop();
+            while self.scan.is_some() {
+                match self.rx.recv_timeout(Duration::from_secs(15)) {
+                    Ok(done) => drop(self.done(done, now)),
+                    Err(_) => break,
+                }
+            }
+        }
+        let _ = self.store.release_scan();
+        let _ = self.store.beat(now, Beat::default());
+    }
+
+    /// One step of the work. Called every second.
+    pub fn tick(&mut self, now: i64) -> Result<(), StoreError> {
+        if now < self.last_tick {
+            // Somebody set the clock back.
+            (self.next_look, self.next_round, self.next_beat) = (now, now, now);
+            (self.next_send, self.next_clean) = (now, now);
+        }
+        self.last_tick = now;
+        while let Ok(done) = self.rx.try_recv() {
+            self.done(done, now)?;
+        }
+        let version = self.store.data_version()?;
+        if self.version != Some(version) {
+            self.reload(now)?;
+            self.version = Some(version);
+        }
+        if !self.looking && now >= self.next_look {
+            self.next_look = now + LOOK_EVERY;
+            self.look();
+        }
+        let state = self.state(now);
+        if state == State::Running {
+            self.round(now)?;
+            self.schedules(now)?;
+            self.summary(now)?;
+        }
+        self.keep_scan(state, now)?;
+        self.send(now)?;
+        self.tell_state(state, now)?;
+        if now >= self.next_clean {
+            self.next_clean = now + CLEAN_EVERY;
+            self.store.clean_history(now, self.settings.history_days.into())?;
+        }
+        Ok(())
+    }
+
+    fn state(&self, now: i64) -> State {
+        match self.place {
+            _ if self.sites.is_empty() => State::Idle,
+            _ if self.paused_until > now => State::Paused,
+            Some(Place::At(_)) if self.plan.is_some() => State::Running,
+            Some(Place::NoNetwork) => State::NoNetwork,
+            Some(Place::Unclear) => State::Unclear,
+            Some(Place::Elsewhere | Place::GatewayChanged(..)) => State::Elsewhere,
+            // It has not looked yet.
+            _ => State::Unclear,
+        }
+    }
+
+    /// Reads everything that the user may have changed.
+    fn reload(&mut self, now: i64) -> Result<(), StoreError> {
+        let service = self.store.service()?;
+        (self.paused_until, self.silent_until) = (service.paused_until, service.silent_until);
+        self.settings = Settings::load(|key| self.store.setting(key).ok().flatten());
+        set_english(self.settings.english);
+        let on = self.store.monitored()?;
+        self.sites = self.store.sites()?.into_iter().filter(|s| on.contains(&s.id)).collect();
+        let site = match self.place {
+            Some(Place::At(id)) => Some(id),
+            _ => self.plan.as_ref().map(|p| p.site.id),
+        };
+        self.open(site, now)
+    }
+
+    /// Makes the plan for the site where the computer is.
+    fn open(&mut self, site: Option<i64>, now: i64) -> Result<(), StoreError> {
+        let before = self.plan.take().map(|p| (p.site.id, p.monitor.every));
+        let site = site.and_then(|id| self.sites.iter().find(|s| s.id == id).cloned());
+        let Some(site) = site else {
+            self.tracks.clear();
+            return Ok(());
+        };
+        let id = site.id;
+        let monitor = self.store.monitor(id)?;
+        let watches = self.store.watches(id)?;
+        let devices = self.store.devices(id)?;
+        let devices = devices.into_iter().map(|d| (d.id, (d.ip, d.mac))).collect();
+        let schedules = self.store.schedules(id)?;
+        if before != Some((id, monitor.every)) {
+            self.next_round = now;
+        }
+        if before.map(|(site, _)| site) != Some(id) {
+            self.tracks.clear();
+        }
+        // Outages that were open when the service ended go on, and those of targets that nobody
+        // watches any more end.
+        let latest = self.store.latest(id)?;
+        let mut over = Vec::new();
+        let outages = self.store.outages(id, i64::MAX)?;
+        let open = |watch: i64, kind| {
+            let of = |o: &&bsip_core::monitor::incident::Outage| {
+                o.watch == watch && o.kind == kind && o.end.is_none()
+            };
+            outages.iter().find(of).map(|o| o.start)
+        };
+        for o in outages.iter().filter(|o| o.end.is_none()) {
+            if !watches.iter().any(|w| w.id == o.watch) {
+                let until = latest.get(&o.watch).map_or(now, |l| l.time.min(now));
+                over.push((o.watch, match o.kind {
+                    Lasting::Lost => Event::Back { since: o.start, until },
+                    Lasting::Slow => Event::Fast { since: o.start, until },
+                }));
+            }
+        }
+        self.tracks.retain(|id, _| watches.iter().any(|w| w.id == *id));
+        for w in &watches {
+            self.tracks.entry(w.id).or_insert_with(|| {
+                let last = latest.get(&w.id).map(|l| l.time.min(now));
+                Track::resume(open(w.id, Lasting::Lost), open(w.id, Lasting::Slow), last)
+            });
+        }
+        if !over.is_empty() {
+            self.store.save_round(now, monitor.every.into(), &[], &over)?;
+        }
+        self.plan = Some(Plan { site, monitor, watches, schedules, devices });
+        Ok(())
+    }
+
+    fn look(&mut self) {
+        self.looking = true;
+        let (network, tx) = (self.outside.network.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Done::Looked(connections(network.as_ref()).unwrap_or_default()));
+        });
+    }
+
+    fn done(&mut self, done: Done, now: i64) -> Result<(), StoreError> {
+        match done {
+            Done::Looked(all) => {
+                self.looking = false;
+                let place = self.finder.find(&self.sites, &all);
+                if self.place != Some(place) {
+                    self.moved(place, now)?;
+                }
+            }
+            Done::Asked { site, time, answers } => {
+                self.asking = false;
+                if self.plan.as_ref().is_some_and(|p| p.site.id == site) {
+                    self.judge(time, &answers, now)?;
+                }
+            }
+            Done::Step(Step::Show(live)) => {
+                if let Some(scan) = &mut self.scan {
+                    let part = live.done * 100 / live.total.max(1);
+                    // Looking for hosts is most of the work.
+                    scan.done = match live.phase {
+                        Phase::Discovery => part * 70 / 100,
+                        Phase::Ports => 70 + part * 15 / 100,
+                        Phase::Names => 85 + part * 5 / 100,
+                        Phase::Identify => 90 + part * 9 / 100,
+                    };
+                }
+            }
+            Done::Step(Step::Save(hosts)) => {
+                // Everything is saved again at the end.
+                if let Some(id) = self.scan.as_ref().and(self.running_scan()) {
+                    self.store.save_hosts(id, &hosts)?;
+                }
+            }
+            Done::Scanned(finish) => self.scanned(&finish, now)?,
+            Done::Sent(all) => {
+                self.sending = false;
+                for (id, answer) in all {
+                    match answer {
+                        Ok(()) => self.store.notice_sent(id)?,
+                        Err(e) => {
+                            let wait = match &e {
+                                SendError::NotReached => SEND_AGAIN,
+                                SendError::Refused(text) => {
+                                    let text = trf!(
+                                        "Telegram từ chối tin nhắn: {}",
+                                        "Telegram refused a message: {}",
+                                        text
+                                    );
+                                    self.log.write(&text);
+                                    REFUSED_AGAIN
+                                }
+                            };
+                            self.next_send = now + wait;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The computer is at another place than before.
+    fn moved(&mut self, place: Place, now: i64) -> Result<(), StoreError> {
+        let text = match place {
+            Place::At(_) => tr("Đúng địa điểm, bắt đầu theo dõi.", "At the site; watching."),
+            Place::NoNetwork => tr("Máy không có mạng, tạm dừng.", "No network; pausing."),
+            Place::Elsewhere => tr("Máy ở nơi khác, tạm dừng.", "At another place; pausing."),
+            Place::Unclear => tr(
+                "Gateway không trả lời, chưa rõ máy ở đâu.",
+                "The gateway is silent; the place is unclear.",
+            ),
+            Place::GatewayChanged(..) => tr(
+                "Gateway trả lời bằng MAC khác, tạm dừng.",
+                "The gateway has another MAC address; pausing.",
+            ),
+        };
+        self.log.write(text);
+        self.place = Some(place);
+        match place {
+            Place::At(site) => self.open(Some(site), now)?,
+            Place::GatewayChanged(site, _) => {
+                let plan = self.plan.as_ref().filter(|p| p.site.id == site);
+                let known = plan.and_then(|p| Some((p.site.gateway_ip?, p.site.gateway_mac)));
+                if let Some((ip, own)) = known {
+                    let kind = findings::Kind::GatewayChanged;
+                    let own = own.map(|m| m.to_string()).unwrap_or_default();
+                    // Without a device for the gateway there is no finding, but still a notice.
+                    let open = self.store.open_findings(site)?;
+                    let old = open.iter().any(|f| f.finding.kind == kind && f.finding.ip == ip);
+                    self.store.add_finding(site, kind, ip, &own, now)?;
+                    if !old {
+                        self.tell(Kind::GatewayMac, Fact::GatewayMac, now)?;
+                    }
+                    self.store.bump()?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Between two looks the computer can be taken to another network, where nothing may be asked.
+    fn is_still_there(&mut self, now: i64) -> bool {
+        let adapters = self.outside.network.adapters().unwrap_or_default();
+        let there = self.finder.is_still_there(&adapters);
+        if !there {
+            self.next_look = now;
+        }
+        there
+    }
+
+    /// Starts to ask everybody when it is time.
+    fn round(&mut self, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = &self.plan else { return Ok(()) };
+        if self.asking || now < self.next_round {
+            return Ok(());
+        }
+        let every = i64::from(plan.monitor.every);
+        if !self.is_still_there(now) {
+            return Ok(());
+        }
+        let Some(plan) = &self.plan else { return Ok(()) };
+        // Keeps its rhythm, but never runs after lost time.
+        self.next_round += every;
+        if self.next_round <= now {
+            self.next_round = now + every;
+        }
+        let local = local_seconds(now);
+        let mut questions = Vec::new();
+        let mut over = Vec::new();
+        for w in &plan.watches {
+            if !w.hours.contains(local) {
+                let track = self.tracks.entry(w.id).or_default();
+                over.extend(track.close().into_iter().map(|e| (w.id, e)));
+                continue;
+            }
+            let (ip, mac) = match w.goal {
+                Goal::Internet => (Some(plan.monitor.internet), None),
+                Goal::Gateway => (plan.site.gateway_ip, plan.site.gateway_mac),
+                Goal::Device(id) => match plan.devices.get(&id) {
+                    Some((ip, mac)) => (Some(*ip), *mac),
+                    None => (None, None),
+                },
+            };
+            let far = w.goal == Goal::Internet;
+            questions.extend(ip.map(|ip| Question { watch: w.id, ip, mac, far }));
+        }
+        if !over.is_empty() {
+            self.store.save_round(now, every, &[], &over)?;
+        }
+        if questions.is_empty() {
+            return Ok(());
+        }
+        self.asking = true;
+        let (site, tx) = (plan.site.id, self.tx.clone());
+        let network = self.outside.network.clone();
+        std::thread::spawn(move || {
+            let mut answers = match network.prober() {
+                Ok(prober) => ask_all(prober.as_ref(), &questions),
+                Err(_) => vec![],
+            };
+            // A cable that was pulled out in the meantime is no outage of the others.
+            if network.adapters().map_or(true, |all| all.is_empty()) {
+                answers.clear();
+            }
+            let _ = tx.send(Done::Asked { site, time: now, answers });
+        });
+        Ok(())
+    }
+
+    /// Saves the answers of a round, and tells what they mean.
+    fn judge(&mut self, time: i64, answers: &[(i64, Answer)], now: i64) -> Result<(), StoreError> {
+        let Some(plan) = &self.plan else { return Ok(()) };
+        let m = &plan.monitor;
+        let limits = Limits { every: m.every.into(), fails: m.fails, slow_ms: m.slow_ms };
+        let (mut samples, mut events) = (Vec::new(), Vec::new());
+        for (watch, answer) in answers {
+            // Not watched any more since the question was sent.
+            let Some(w) = plan.watches.iter().find(|w| w.id == *watch) else { continue };
+            let track = self.tracks.entry(w.id).or_default();
+            events.extend(track.see(time, *answer, limits).into_iter().map(|e| (w.goal, w.id, e)));
+            let (slow, lost) = (track.is_slow(), track.is_lost());
+            samples.push(Sample { watch: w.id, answer: *answer, slow, lost });
+        }
+        let saved: Vec<(i64, Event)> = events.iter().map(|(_, id, e)| (*id, *e)).collect();
+        self.store.save_round(time, m.every.into(), &samples, &saved)?;
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.store.bump()?;
+        self.tell_events(&events.into_iter().map(|(g, _, e)| (g, e)).collect::<Vec<_>>(), now)
+    }
+
+    /// One notice for everything of a kind that happened in one round.
+    fn tell_events(&mut self, events: &[(Goal, Event)], now: i64) -> Result<(), StoreError> {
+        let devices = |pick: fn(&Event) -> Option<(i64, i64)>| -> Vec<(i64, (i64, i64))> {
+            let device = |(goal, event): &(Goal, Event)| match goal {
+                Goal::Device(id) => Some((*id, pick(event)?)),
+                _ => None,
+            };
+            events.iter().filter_map(device).collect()
+        };
+        let of = |wanted: Goal| events.iter().filter(move |(goal, _)| *goal == wanted);
+        let mut lost = devices(|e| match e {
+            Event::Lost { since } => Some((*since, 0)),
+            _ => None,
+        });
+        let back = devices(|e| match e {
+            Event::Back { since, until } => Some((*since, *until)),
+            _ => None,
+        });
+        let slow = devices(|e| match e {
+            Event::Slow { since } => Some((*since, 0)),
+            _ => None,
+        });
+
+        let kinds = self.plan.as_ref().map(|p| p.monitor.kinds.clone()).unwrap_or_default();
+        let mut internet_told = false;
+        for (_, event) in of(Goal::Gateway) {
+            match event {
+                Event::Lost { since } => {
+                    let internet =
+                        of(Goal::Internet).any(|(_, e)| matches!(e, Event::Lost { .. }));
+                    let fact =
+                        Fact::GatewayLost { since: *since, others: lost.len(), internet };
+                    self.tell(Kind::Internet, fact, now)?;
+                    internet_told = internet;
+                    if kinds.contains(&Kind::Internet) {
+                        // The notice about the gateway counts them.
+                        lost.clear();
+                    }
+                }
+                Event::Back { since, until } => {
+                    let fact = Fact::GatewayBack { since: *since, until: *until };
+                    self.tell(Kind::Internet, fact, now)?;
+                    internet_told =
+                        of(Goal::Internet).any(|(_, e)| matches!(e, Event::Back { .. }));
+                }
+                _ => {}
+            }
+        }
+        for (_, event) in of(Goal::Internet).filter(|_| !internet_told) {
+            let gateway = self.goal_is_lost(Goal::Gateway);
+            match event {
+                // With a silent gateway this is no news.
+                Event::Lost { since } if !gateway => {
+                    self.tell(Kind::Internet, Fact::InternetLost { since: *since }, now)?;
+                }
+                Event::Back { since, until } => {
+                    let fact = Fact::InternetBack { since: *since, until: *until };
+                    self.tell(Kind::Internet, fact, now)?;
+                }
+                _ => {}
+            }
+        }
+        let first = |all: &[(i64, (i64, i64))]| all.iter().map(|x| x.1 .0).min();
+        let ids = |all: &[(i64, (i64, i64))]| all.iter().map(|x| x.0).collect::<Vec<_>>();
+        if let Some(since) = first(&lost) {
+            let who = self.who(&ids(&lost), true)?;
+            self.tell(Kind::Lost, Fact::Lost { who, since }, now)?;
+        }
+        if let Some(since) = first(&back) {
+            let until = back.iter().map(|x| x.1 .1).max().unwrap_or(now);
+            let who = self.who(&ids(&back), true)?;
+            self.tell(Kind::Lost, Fact::Back { who, since, until }, now)?;
+        }
+        if let Some(since) = first(&slow) {
+            let who = self.who(&ids(&slow), true)?;
+            self.tell(Kind::Slow, Fact::Slow { who, since }, now)?;
+        }
+        Ok(())
+    }
+
+    fn goal_is_lost(&self, goal: Goal) -> bool {
+        let watch = self.plan.iter().flat_map(|p| &p.watches).find(|w| w.goal == goal);
+        watch.and_then(|w| self.tracks.get(&w.id)).is_some_and(Track::is_lost)
+    }
+
+    /// What devices are called. `by_ip` names those without a name by their address, on this
+    /// computer only.
+    fn who(&self, ids: &[i64], by_ip: bool) -> Result<Vec<Who>, StoreError> {
+        let Some(plan) = &self.plan else { return Ok(vec![]) };
+        let site = plan.site.id;
+        let devices = self.store.devices(site)?;
+        let picture = self.store.picture(site)?;
+        let found = identities(&self.store, site, &devices, &picture)?;
+        let one = |id: &i64| {
+            let Some(d) = devices.iter().find(|d| d.id == *id) else { return Who::default() };
+            let name = d.name().map(str::to_string);
+            let kind = d.details.kind.or_else(|| {
+                found.get(id).and_then(|i| i.kind.as_ref()).map(|k| k.value)
+            });
+            let kind = kind.map(|k| crate::screens::about::kind_name(k).to_string());
+            let far = if self.settings.telegram_types {
+                kind
+            } else {
+                // A name made of an address must not leave this computer.
+                name.clone().filter(|n| !tells_address(n)).or(kind)
+            };
+            Who { near: name.or_else(|| by_ip.then(|| d.ip.to_string())), far }
+        };
+        Ok(ids.iter().map(one).collect())
+    }
+
+    fn is_quiet(&self, now: i64) -> bool {
+        self.plan.as_ref().is_some_and(|p| {
+            let m = &p.monitor;
+            m.quiet && is_quiet(minute(local_seconds(now)), m.quiet_from, m.quiet_to)
+        })
+    }
+
+    /// Writes a notice when the user wants this kind. The tray and Telegram fetch it.
+    fn tell(&mut self, kind: Kind, fact: Fact, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = &self.plan else { return Ok(()) };
+        if !plan.monitor.kinds.contains(&kind) || self.silent_until > now {
+            return Ok(());
+        }
+        let held = self.is_quiet(now);
+        self.held |= held;
+        let topic = match kind {
+            Kind::Lost | Kind::Internet | Kind::Slow => OUTAGES.to_string(),
+            _ => format!("{} {now}", kind.code()),
+        };
+        self.add_notice(&fact, topic, held, now)
+    }
+
+    fn add_notice(
+        &self,
+        fact: &Fact,
+        topic: String,
+        held: bool,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let Some(plan) = &self.plan else { return Ok(()) };
+        let (title, body) = fact.near(&plan.site.name, now);
+        let notice = Notice {
+            id: 0,
+            site: plan.site.id,
+            created: now,
+            topic,
+            look: fact.look().into(),
+            title,
+            body,
+            line: fact.line(false, now),
+            far: fact.far(&plan.site.name, now),
+            far_line: fact.line(true, now),
+        };
+        let way = Way { held, windows: true, telegram: self.settings.telegram };
+        self.store.add_notice(&notice, way)
+    }
+
+    /// Tells in one notice what happened in the quiet hours, when they are over.
+    fn summary(&mut self, now: i64) -> Result<(), StoreError> {
+        if !self.held || self.is_quiet(now) {
+            return Ok(());
+        }
+        self.held = false;
+        let Some(plan) = &self.plan else { return Ok(()) };
+        let (site, m) = (plan.site.id, plan.monitor.clone());
+        let held = self.store.take_held(site)?;
+        let Some(from) = held.iter().map(|n| n.created).min() else { return Ok(()) };
+        let (mut near, mut far) = (Vec::new(), Vec::new());
+        for n in held.iter().filter(|n| n.topic != OUTAGES) {
+            near.push(n.line.clone());
+            far.push(n.far_line.clone());
+        }
+        if held.iter().any(|n| n.topic == OUTAGES) {
+            // `take_held` keeps only the last notice about outages; the list knows them all.
+            let start = from - i64::from(m.every * (m.fails + 1)) - 12 * 3_600;
+            let all = incidents(&self.store.outages(site, start)?);
+            let begin = quiet_start(&m, now);
+            let new = all.iter().filter(|i| {
+                let kind = match i.what {
+                    What::Device | What::Many => Kind::Lost,
+                    What::Gateway | What::Internet => Kind::Internet,
+                    What::Slow => Kind::Slow,
+                };
+                let ended = i.end.is_some_and(|end| end >= begin);
+                m.kinds.contains(&kind) && (i.found >= begin || ended)
+            });
+            let mut ids: Vec<i64> = Vec::new();
+            let new: Vec<_> = new.collect();
+            for goal in new.iter().flat_map(|i| i.outages.iter().map(|o| o.goal)) {
+                if let Goal::Device(id) = goal {
+                    ids.push(id);
+                }
+            }
+            ids.dedup();
+            let who = self.who(&ids, true)?;
+            for i in new.iter().rev() {
+                for (list, is_far) in [(&mut near, false), (&mut far, true)] {
+                    let name = |goal: Goal| match goal {
+                        Goal::Internet => "Internet".to_string(),
+                        Goal::Gateway => "Gateway".to_string(),
+                        Goal::Device(id) => {
+                            let who = ids.iter().position(|d| *d == id).map(|n| &who[n]);
+                            let pick = |w: &Who| match is_far {
+                                true => w.far.clone(),
+                                false => w.near.clone(),
+                            };
+                            who.and_then(pick).unwrap_or_else(|| {
+                                tr("Một thiết bị chưa rõ tên", "A device without a name").into()
+                            })
+                        }
+                    };
+                    list.push(words::sentence(i, &name, now));
+                }
+            }
+        }
+        if near.is_empty() {
+            return Ok(());
+        }
+        let night = m.quiet_from > m.quiet_to;
+        let fact = Fact::Quiet { night, near, far };
+        self.add_notice(&fact, format!("quiet {now}"), false, now)
+    }
+
+    /// Starts the scan that is due, or the one the user asked for.
+    fn schedules(&mut self, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = &self.plan else { return Ok(()) };
+        if self.scan.is_some() {
+            return Ok(());
+        }
+        if self.store.take_wanted_scan()? {
+            // When the window scans at this moment, its result is as good.
+            return self.start_scan(How::Full, "", None, now);
+        }
+        let local = local_seconds(now);
+        let due = plan.schedules.iter().find(|(s, last)| {
+            s.on && s.repeat.is_due(local_seconds(*last), local)
+        });
+        let Some((s, _)) = due else { return Ok(()) };
+        let (how, range, id) = (s.how, s.range.clone(), s.id);
+        self.start_scan(how, &range, Some(id), now)
+    }
+
+    fn start_scan(
+        &mut self,
+        how: How,
+        range: &str,
+        schedule: Option<i64>,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        if !self.is_still_there(now) || !self.store.claim_scan(now)? {
+            return Ok(());
+        }
+        if let (Some(id), Some(plan)) = (schedule, &mut self.plan) {
+            self.store.schedule_ran(id, now)?;
+            plan.schedules.iter_mut().filter(|(s, _)| s.id == id).for_each(|x| x.1 = now);
+        }
+        let Some(plan) = &self.plan else { return Ok(()) };
+        let site = plan.site.id;
+        let targets = targets(&plan.site, range);
+        if targets.is_empty() {
+            let text = tr(
+                "Lịch quét không còn địa chỉ nào trong địa điểm.",
+                "A schedule has no address of the site any more.",
+            );
+            self.log.write(text);
+            return self.store.release_scan();
+        }
+        let mut options = self.settings.scan_options(targets);
+        match how {
+            How::Find => (options.ports, options.identify) = (vec![], false),
+            How::Full => {}
+            How::Gentle => options = options.gentle(),
+        }
+        if options.identify {
+            options.known = known(&self.store, site).unwrap_or_default();
+        }
+        let id = self.store.begin_scan(site, &options.targets, &options.ports, now)?;
+        let stop = StopFlag::default();
+        self.scan = Some(Scan { site, stop: stop.clone(), how, done: 0, claimed: now });
+        self.next_beat = now;
+        self.log.write(&trf!(
+            "Bắt đầu quét {} địa chỉ.",
+            "Scanning {} addresses.",
+            options.targets.len()
+        ));
+        let (network, tx) = (self.outside.network.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let steps = Mutex::new(tx.clone());
+            let tell = |step| {
+                if let Ok(tx) = steps.lock() {
+                    let _ = tx.send(Done::Step(step));
+                }
+            };
+            let finish = run_scan(site, id, options, &stop, network.as_ref(), &tell);
+            let _ = tx.send(Done::Scanned(Box::new(finish)));
+        });
+        Ok(())
+    }
+
+    /// The scan in the database that this service runs now.
+    fn running_scan(&self) -> Option<i64> {
+        let site = self.scan.as_ref()?.site;
+        self.store.running_scan(site).ok().flatten()
+    }
+
+    /// Says that it still scans, or stops when it must not go on here.
+    fn keep_scan(&mut self, state: State, now: i64) -> Result<(), StoreError> {
+        let Some(scan) = &mut self.scan else { return Ok(()) };
+        if state != State::Running {
+            scan.stop.stop();
+        }
+        if now - scan.claimed >= BEAT_EVERY {
+            scan.claimed = now;
+            self.store.claim_scan(now)?;
+        }
+        Ok(())
+    }
+
+    fn scanned(&mut self, finish: &Finish, now: i64) -> Result<(), StoreError> {
+        self.scan = None;
+        self.next_beat = now;
+        let before: Vec<i64> =
+            self.store.open_findings(finish.site)?.iter().map(|f| f.id).collect();
+        let saved = finish.save(&mut self.store, now);
+        self.store.release_scan()?;
+        let summary = saved?;
+        let how = match finish.end {
+            End::Complete => tr("Quét xong", "Scan complete"),
+            End::Stopped => tr("Quét dừng giữa chừng", "Scan stopped"),
+            End::NetworkLost => tr("Quét dừng vì mất mạng", "Scan ended, no network"),
+        };
+        self.log.write(&trf!("{}: {} thiết bị.", "{}: {} devices.", how, summary.online));
+        self.store.bump()?;
+        // Devices may have other addresses now.
+        let site = self.plan.as_ref().map(|p| p.site.id);
+        self.open(site, now)?;
+        if site != Some(finish.site) {
+            return Ok(());
+        }
+        let mut new: HashMap<Kind, Vec<i64>> = HashMap::new();
+        for f in self.store.open_findings(finish.site)? {
+            if let Some(kind) = Kind::of(f.finding.kind).filter(|_| !before.contains(&f.id)) {
+                new.entry(kind).or_default().push(f.finding.device);
+            }
+        }
+        for kind in Kind::ALL {
+            let Some(ids) = new.get(&kind) else { continue };
+            let who = self.who(ids, kind != Kind::NewDevice)?;
+            let fact = match kind {
+                Kind::NewDevice => Fact::New(who),
+                Kind::NotAllowed => Fact::NotAllowed(who),
+                Kind::FixedIpTaken => Fact::FixedIpTaken(who),
+                Kind::WrongVlan => Fact::WrongVlan(who),
+                _ => Fact::GatewayMac,
+            };
+            self.tell(kind, fact, now)?;
+        }
+        Ok(())
+    }
+
+    /// Gives what waits to Telegram.
+    fn send(&mut self, now: i64) -> Result<(), StoreError> {
+        if self.sending || now < self.next_send || !self.settings.telegram {
+            return Ok(());
+        }
+        let waiting = self.store.notices_to_send(now)?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let Some(token) = (self.outside.reveal)(&self.settings.telegram_token) else {
+            self.log.write(tr(
+                "Không đọc được mã của bot Telegram. Hãy nhập lại.",
+                "The token of the Telegram bot cannot be read. Please enter it again.",
+            ));
+            self.next_send = now + REFUSED_AGAIN;
+            return Ok(());
+        };
+        self.sending = true;
+        let (post, to) = (self.outside.post.clone(), self.settings.telegram_to.clone());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for n in waiting {
+                let answer = post.send(&token, &to, &n.far);
+                let failed = answer.is_err();
+                out.push((n.id, answer));
+                if failed {
+                    break;
+                }
+            }
+            let _ = tx.send(Done::Sent(out));
+        });
+        Ok(())
+    }
+
+    /// The next scan, in real time.
+    fn next_scan(&self, now: i64) -> Option<(i64, How)> {
+        let local = local_seconds(now);
+        let next = |s: &Schedule| Some((s.repeat.next(local)? - local + now, s.how));
+        let on = self.plan.iter().flat_map(|p| &p.schedules).filter(|(s, _)| s.on);
+        on.filter_map(|(s, _)| next(s)).min_by_key(|(time, _)| *time)
+    }
+
+    fn tell_state(&mut self, state: State, now: i64) -> Result<(), StoreError> {
+        let site = self.plan.as_ref().map_or(0, |p| p.site.id);
+        let (done, total) = self.scan.as_ref().map_or((0, 0), |s| (s.done, 100));
+        let next_scan = self.scan.as_ref().map(|s| (now, s.how)).or_else(|| self.next_scan(now));
+        let beat = Beat { state, site, done, total, next_scan };
+        // While it scans the time of the scan stands still, or every second would be news.
+        let news = |b: &Beat| (b.state, b.site, b.done, b.total, b.next_scan.map(|n| n.1));
+        if now >= self.next_beat || news(&beat) != news(&self.beat) {
+            self.next_beat = now + BEAT_EVERY;
+            self.beat = beat;
+            self.store.beat(now, beat)?;
+        }
+        Ok(())
+    }
+}
+
+/// When the quiet hours that are just over began.
+fn quiet_start(m: &Monitor, now: i64) -> i64 {
+    let local = local_seconds(now);
+    let day = local - local.rem_euclid(86_400);
+    let start = day + i64::from(m.quiet_from) * 60;
+    let start = if start > local { start - 86_400 } else { start };
+    now - (local - start)
+}
+
+/// The addresses of a schedule: all ranges of the site, or the one that is written like `range`.
+/// Every exclusion of the site counts for each of them, and only internal addresses are scanned
+/// without the user.
+pub fn targets(site: &Site, range: &str) -> Vec<Ipv4Addr> {
+    let not: Vec<&str> =
+        site.ranges.iter().map(|r| r.exclude.trim()).filter(|e| !e.is_empty()).collect();
+    let not = not.join(",");
+    let chosen = site.ranges.iter().filter(|r| range.is_empty() || r.include == range);
+    let mut all: Vec<Ipv4Addr> = chosen
+        .filter_map(|r| parse_targets(&r.include, &not).ok())
+        .flatten()
+        .filter(|ip| is_internal(*ip))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+fn ask_all(prober: &(dyn Prober + Send), questions: &[Question]) -> Vec<(i64, Answer)> {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let work = || {
+            let one = || questions.get(next.fetch_add(1, Ordering::Relaxed));
+            std::iter::from_fn(one).map(|q| (q.watch, ask(prober, q))).collect::<Vec<_>>()
+        };
+        let threads = questions.len().min(TOGETHER);
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().filter_map(|t| t.join().ok()).flatten().collect()
+    })
+}
+
+/// A device answers ARP itself; an answer of another device with its address does not count.
+fn ask(prober: &dyn Prober, q: &Question) -> Answer {
+    let ping = || prober.ping(q.ip, PING).map(|r| r.rtt_ms.max(1));
+    let is_near = !q.far && prober.is_on_link(q.ip);
+    if let Some(mac) = q.mac.filter(|_| is_near) {
+        match prober.arp(q.ip) {
+            Some(found) if found == mac => return Answer { here: true, ms: ping() },
+            Some(_) => return Answer { here: false, ms: None },
+            None => {}
+        }
+    }
+    let ms = ping();
+    Answer { here: ms.is_some(), ms }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bsip_core::device::State as Known;
+    use bsip_core::monitor::schedule::Repeat;
+    use bsip_core::monitor::Hours;
+    use bsip_core::net::Adapter;
+    use bsip_core::probe::{Names, PingReply};
+    use bsip_core::site::Range;
+    use bsip_core::store::{Owner, Status};
+    use std::collections::HashSet;
+    use std::io;
+    use std::path::PathBuf;
+
+    const OUTSIDE: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+
+    fn ip(n: u8) -> Ipv4Addr {
+        Ipv4Addr::new(10, 0, 0, n)
+    }
+    fn mac(n: u8) -> Mac {
+        Mac([0, 0x1D, 0xAA, 0, 0, n])
+    }
+
+    /// What answers now. `.1` is the gateway.
+    #[derive(Default)]
+    struct World {
+        up: HashSet<Ipv4Addr>,
+        cable_out: bool,
+        gateway_mac: Option<Mac>,
+        asked: usize,
+        sent: Vec<String>,
+        answer: Option<SendError>,
+    }
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<World>>);
+
+    impl Fake {
+        fn world(&self) -> std::sync::MutexGuard<'_, World> {
+            self.0.lock().unwrap()
+        }
+    }
+
+    impl Network for Fake {
+        fn adapters(&self) -> io::Result<Vec<Adapter>> {
+            let adapter = Adapter {
+                name: "Ethernet".into(),
+                ip: ip(200),
+                prefix: 24,
+                mac: Some(mac(200)),
+                gateway: Some(ip(1)),
+                dns: vec![],
+            };
+            Ok(if self.world().cable_out { vec![] } else { vec![adapter] })
+        }
+        fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+
+    impl Prober for Fake {
+        fn is_on_link(&self, ip: Ipv4Addr) -> bool {
+            ip.octets()[0] == 10
+        }
+        fn arp(&self, ip: Ipv4Addr) -> Option<Mac> {
+            let w = self.world();
+            let own = w.gateway_mac.filter(|_| ip.octets()[3] == 1);
+            w.up.contains(&ip).then(|| own.unwrap_or(mac(ip.octets()[3])))
+        }
+        fn ping(&self, ip: Ipv4Addr, _: Duration) -> Option<PingReply> {
+            let mut w = self.world();
+            w.asked += 1;
+            w.up.contains(&ip).then_some(PingReply { rtt_ms: 3, ttl: 64 })
+        }
+        fn connects(&self, _: Ipv4Addr, _: u16, _: Duration) -> bool {
+            false
+        }
+        fn names(&self, ip: Ipv4Addr, _: Duration) -> Names {
+            Names { dns: Some(format!("pc-{}", ip.octets()[3])), ..Names::default() }
+        }
+    }
+
+    impl Post for Fake {
+        fn send(&self, token: &str, to: &str, text: &str) -> Result<(), SendError> {
+            assert_eq!((token, to), ("open sesame", "42"));
+            let mut w = self.world();
+            if let Some(e) = w.answer.clone() {
+                return Err(e);
+            }
+            w.sent.push(text.into());
+            Ok(())
+        }
+    }
+
+    struct Test {
+        folder: PathBuf,
+        fake: Fake,
+        service: Option<Service>,
+        window: Store,
+        site: i64,
+        now: i64,
+    }
+
+    impl Test {
+        /// An office with the gateway and `.2` to `.6`, watched since 12:00.
+        fn new(name: &str) -> Self {
+            set_english(false);
+            let folder = format!("bsip-watch-{name}-{}", std::process::id());
+            let folder = std::env::temp_dir().join(folder);
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut window = Store::open(&folder.join("data.db")).unwrap();
+            let range = Range { include: "10.0.0.0/28".into(), exclude: "10.0.0.9".into() };
+            let site = window
+                .save_site(&Site {
+                    name: "Office".into(),
+                    gateway_ip: Some(ip(1)),
+                    gateway_mac: Some(mac(1)),
+                    ranges: vec![range],
+                    ..Site::default()
+                })
+                .unwrap();
+            // Noon of some Monday.
+            let now = 1_800_000_000;
+            let local = local_seconds(now);
+            let monday = local - local.rem_euclid(86_400)
+                - i64::from(bsip_core::monitor::schedule::weekday(local)) * 86_400;
+            let now = now - local + monday + 12 * 3_600;
+
+            let fake = Fake::default();
+            fake.world().up = (1..=6).map(ip).chain([OUTSIDE]).collect();
+            let scan = window.begin_scan(site, &[ip(1)], &[80], now - 9_000).unwrap();
+            let hosts: Vec<_> = (1..=6)
+                .map(|n| bsip_core::scan::Host {
+                    ip: ip(n),
+                    mac: Some(mac(n)),
+                    arp: true,
+                    ping: None,
+                    tcp: None,
+                    open_ports: vec![],
+                    names: fake.names(ip(n), PING),
+                })
+                .collect();
+            window.save_hosts(scan, &hosts).unwrap();
+            window.finish_scan(scan, Status::Complete, now - 8_999).unwrap();
+            let ids: Vec<i64> = window.devices(site).unwrap().iter().map(|d| d.id).collect();
+            window.set_state(&ids, Known::Approved, now - 8_000).unwrap();
+            let watched: Vec<_> = ids[1..].iter().map(|id| (*id, Hours::Always)).collect();
+            window.set_watched(site, &watched).unwrap();
+            window.save_monitor(site, &Monitor { on: true, ..Monitor::default() }).unwrap();
+            let mut test = Self { folder, fake, service: None, window, site, now };
+            test.start();
+            test
+        }
+
+        fn start(&mut self) {
+            self.service = None;
+            let store = Store::open_as(&self.folder.join("data.db"), Owner::Service).unwrap();
+            let outside = Outside {
+                network: Arc::new(self.fake.clone()),
+                post: Arc::new(self.fake.clone()),
+                reveal: |text| (text == "sealed").then(|| "open sesame".to_string().into()),
+            };
+            let service = Service::new(store, outside, Log::new(&self.folder), self.now).unwrap();
+            self.service = Some(service);
+            // The first look tells where it is.
+            self.tick();
+        }
+
+        fn service(&mut self) -> &mut Service {
+            self.service.as_mut().unwrap()
+        }
+
+        /// One tick, and everything that it started.
+        fn tick(&mut self) {
+            let now = self.now;
+            let s = self.service.as_mut().unwrap();
+            s.tick(now).unwrap();
+            while s.looking || s.asking || s.sending || s.scan.is_some() {
+                let done = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                s.done(done, now).unwrap();
+                // An answer can start the next question.
+                if !(s.looking || s.asking || s.sending || s.scan.is_some()) {
+                    s.tick(now).unwrap();
+                }
+            }
+        }
+
+        fn minutes(&mut self, n: i64) {
+            for _ in 0..n {
+                self.now += 60;
+                self.tick();
+            }
+        }
+
+        fn down(&self, hosts: &[Ipv4Addr]) {
+            self.fake.world().up.retain(|ip| !hosts.contains(ip));
+        }
+
+        fn up(&self, hosts: &[Ipv4Addr]) {
+            self.fake.world().up.extend(hosts);
+        }
+
+        /// Titles that Windows would show, and forgets them.
+        fn told(&self) -> Vec<String> {
+            let all = self.window.notices_to_show(self.now).unwrap();
+            all.iter().for_each(|n| self.window.notice_shown(n.id).unwrap());
+            all.into_iter().map(|n| n.title).collect()
+        }
+
+        fn outages(&self) -> usize {
+            self.window.outages(self.site, 0).unwrap().len()
+        }
+    }
+
+    impl Drop for Test {
+        fn drop(&mut self) {
+            self.service = None;
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    #[test]
+    fn a_lost_device_is_told_and_so_is_its_return() {
+        let mut t = Test::new("lost");
+        t.minutes(5);
+        assert_eq!((t.told(), t.outages()), (vec![], 0));
+        t.down(&[ip(3)]);
+        t.minutes(2);
+        assert_eq!(t.outages(), 0, "two silent rounds are not enough");
+        t.minutes(1);
+        assert_eq!(t.told(), ["pc-3 mất kết nối"]);
+        let service = t.window.service().unwrap();
+        assert_eq!((service.state, service.site), (State::Running, t.site));
+        // Another computer has taken the address: still not this device.
+        t.minutes(5);
+        assert!(t.told().is_empty(), "told once");
+        t.up(&[ip(3)]);
+        t.minutes(1);
+        let back = t.window.notices_to_show(t.now).unwrap().remove(0);
+        assert_eq!(back.title, "pc-3 đã có lại");
+        assert_eq!(back.body, "Office. Mất 8 phút, từ 12:06 đến 12:14.");
+    }
+
+    #[test]
+    fn what_goes_together_is_told_together() {
+        let mut t = Test::new("together");
+        t.minutes(1);
+        t.down(&[ip(3), ip(4), ip(5)]);
+        t.minutes(3);
+        assert_eq!(t.told(), ["3 thiết bị mất kết nối cùng lúc"]);
+        t.up(&[ip(3), ip(4), ip(5)]);
+        t.minutes(1);
+        assert_eq!(t.told(), ["3 thiết bị đã có lại"]);
+        // The gateway goes, and the internet and a device with it.
+        t.down(&[ip(1), ip(6), OUTSIDE]);
+        t.minutes(3);
+        assert_eq!(t.told(), ["Gateway không trả lời"]);
+        assert_eq!(t.window.service().unwrap().state, State::Running, "it is still here");
+        t.up(&[ip(1), ip(6), OUTSIDE]);
+        t.minutes(1);
+        assert_eq!(t.told(), ["Gateway đã trả lời lại", "pc-6 đã có lại"]);
+        t.down(&[OUTSIDE]);
+        t.minutes(3);
+        assert_eq!(t.told(), ["Mất internet"]);
+    }
+
+    #[test]
+    fn nothing_is_asked_in_another_network() {
+        let mut t = Test::new("elsewhere");
+        t.minutes(1);
+        t.fake.world().cable_out = true;
+        t.minutes(5);
+        assert_eq!(t.window.service().unwrap().state, State::NoNetwork);
+        assert_eq!(t.outages(), 0, "a cable that was pulled out is no outage");
+        t.fake.world().cable_out = false;
+        t.minutes(2);
+        t.fake.world().gateway_mac = Some(mac(77));
+        t.minutes(1);
+        assert_eq!(t.told(), ["Gateway trả lời bằng MAC khác"]);
+        let open = t.window.open_findings(t.site).unwrap();
+        assert!(open.iter().any(|f| f.finding.kind == findings::Kind::GatewayChanged));
+        let asked = t.fake.world().asked;
+        t.window.want_scan().unwrap();
+        t.minutes(30);
+        assert_eq!(t.window.service().unwrap().state, State::Elsewhere);
+        assert_eq!(t.fake.world().asked, asked);
+        assert!(t.told().is_empty() && t.outages() == 0);
+    }
+
+    #[test]
+    fn schedules_scan_and_find_strangers() {
+        let mut t = Test::new("schedule");
+        let repeat = Repeat::Often { every: 30, from: 0, to: 1_439, days: 127 };
+        let s = Schedule { id: 0, on: true, how: How::Find, range: String::new(), repeat };
+        t.window.save_schedule(t.site, &s, t.now).unwrap();
+        t.tick();
+        let next = t.window.service().unwrap().next_scan;
+        assert_eq!(next, Some((t.now + 1_800, How::Find)));
+        t.up(&[ip(7), ip(8), ip(9)]);
+        t.minutes(29);
+        assert_eq!(t.window.scan_list(t.site).unwrap().len(), 1);
+        // The window scans at that moment: the service waits for it.
+        t.window.claim_scan(t.now + 50).unwrap();
+        t.minutes(1);
+        assert_eq!(t.window.scan_list(t.site).unwrap().len(), 1);
+        t.window.release_scan().unwrap();
+        t.minutes(1);
+        assert_eq!(t.window.scan_list(t.site).unwrap()[0].online, 8, ".9 is left out");
+        assert_eq!(t.told(), ["2 thiết bị lạ"]);
+        assert!(!t.window.other_scans(t.now).unwrap(), "the claim is given back");
+        t.window.want_scan().unwrap();
+        t.minutes(1);
+        assert_eq!(t.window.scan_list(t.site).unwrap().len(), 3);
+        assert!(t.told().is_empty(), "nobody is new twice");
+    }
+
+    #[test]
+    fn a_quiet_night_ends_with_one_notice() {
+        let mut t = Test::new("night");
+        // Goes to 23:00.
+        t.now += 11 * 3_600;
+        t.minutes(1);
+        t.down(&[ip(3), ip(4), ip(5)]);
+        t.minutes(4);
+        t.up(&[ip(3), ip(4), ip(5)]);
+        t.down(&[OUTSIDE]);
+        t.minutes(5);
+        assert_eq!(t.outages(), 4);
+        t.up(&[OUTSIDE]);
+        t.minutes(1);
+        assert!(t.told().is_empty());
+        t.now += 7 * 3_600 + 3_000;
+        t.minutes(2);
+        let all = t.window.notices_to_show(t.now).unwrap();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].title, "Đêm qua có 2 việc");
+        let body = &all[0].body;
+        assert!(body.starts_with("Office. 3 thiết bị mất kết nối 4 phút, từ 23:02 đến"), "{body}");
+        assert!(body.contains("Mất internet 5 phút"), "{body}");
+        t.minutes(5);
+        assert_eq!(t.window.notices_to_show(t.now).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn telegram_gets_every_message_once_and_no_address() {
+        let mut t = Test::new("telegram");
+        let all = [("telegram", "1"), ("telegram_to", "42"), ("telegram_token", "sealed")];
+        for (key, value) in all {
+            t.window.set_setting(key, value).unwrap();
+        }
+        t.fake.world().answer = Some(SendError::NotReached);
+        t.down(&[ip(4)]);
+        t.minutes(4);
+        assert!(t.fake.world().sent.is_empty());
+        t.fake.world().answer = None;
+        t.minutes(3);
+        assert_eq!(t.fake.world().sent.len(), 1);
+        let text = t.fake.world().sent[0].clone();
+        assert!(text.starts_with("pc-4 mất kết nối\nOffice. Không trả lời từ 12:0"), "{text}");
+        t.window.set_setting("telegram_types", "1").unwrap();
+        t.up(&[ip(4)]);
+        t.minutes(2);
+        let text = t.fake.world().sent[1].clone();
+        assert!(!text.contains("pc-4") && text.contains("đã có lại"), "{text}");
+        t.fake.world().answer = Some(SendError::Refused("Unauthorized".into()));
+        t.down(&[ip(4)]);
+        t.minutes(4);
+        let log = std::fs::read_to_string(t.folder.join(super::super::log::FILE)).unwrap();
+        assert_eq!(log.matches("Telegram từ chối").count(), 1);
+        assert!(!log.contains("sesame") && !log.contains("pc-4"));
+    }
+
+    #[test]
+    fn a_pause_and_silence_are_kept() {
+        let mut t = Test::new("pause");
+        t.window.pause(t.now + 600).unwrap();
+        t.minutes(1);
+        let asked = t.fake.world().asked;
+        t.down(&[ip(3)]);
+        t.minutes(8);
+        assert_eq!(t.window.service().unwrap().state, State::Paused);
+        assert_eq!((t.fake.world().asked, t.outages()), (asked, 0));
+        t.window.silence(t.now + 3_600).unwrap();
+        t.minutes(6);
+        assert_eq!(t.window.service().unwrap().state, State::Running);
+        assert_eq!((t.outages(), t.told().len()), (1, 0), "in the list, but not told");
+    }
+
+    #[test]
+    fn a_restart_goes_on_with_open_outages() {
+        let mut t = Test::new("restart");
+        t.down(&[ip(3), ip(4)]);
+        t.minutes(4);
+        assert_eq!(t.told(), ["pc-3 và pc-4 mất kết nối"]);
+        // The computer was off for an hour, and `.4` is not watched any more.
+        t.service = None;
+        t.now += 3_600;
+        let keep: Vec<_> = t.window.watches(t.site).unwrap().into_iter()
+            .filter_map(|w| if let Goal::Device(id) = w.goal { Some((id, w.hours)) } else { None })
+            .collect();
+        let gone = keep[2];
+        let keep: Vec<_> = keep.into_iter().filter(|w| *w != gone).collect();
+        t.window.set_watched(t.site, &keep).unwrap();
+        t.start();
+        t.minutes(3);
+        assert!(t.told().is_empty() && t.outages() == 2);
+        t.up(&[ip(3)]);
+        t.minutes(1);
+        assert_eq!(t.told(), ["pc-3 đã có lại"]);
+        let open = t.window.outages(t.site, 0).unwrap();
+        assert!(open.iter().all(|o| o.end.is_some()));
+        t.service().end(0);
+        assert_eq!(t.window.service().unwrap().state, State::Stopped);
+    }
+
+    #[test]
+    fn a_schedule_keeps_to_the_site() {
+        let range = |include: &str, exclude: &str| Range {
+            include: include.into(),
+            exclude: exclude.into(),
+        };
+        let site = Site {
+            ranges: vec![range("10.0.0.0/29", ""), range("10.0.1.0/30", "10.0.0.2, 10.0.1.1"),
+                range("8.8.8.0/30", "")],
+            ..Site::default()
+        };
+        assert_eq!(targets(&site, "").len(), 6, "no public address, and all exclusions count");
+        assert_eq!(targets(&site, "10.0.1.0/30"), [Ipv4Addr::new(10, 0, 1, 2)]);
+        assert!(targets(&site, "10.0.2.0/24").is_empty(), "not a range of the site any more");
+    }
+}

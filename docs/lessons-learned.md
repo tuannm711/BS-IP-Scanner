@@ -154,6 +154,64 @@
 - **Fix:** `print.rs` asks for A4; a test, run by hand, compares the shape of the page.
 - **Lesson:** open the finished file and look at its size. "The file exists" does not show this.
 
+## L-22: a switch did more than it said
+
+- **Problem:** "Icon in the corner of the screen" off would have ended the program of the icon, and with it
+  every notice of Windows. Nobody would have noticed until an outage went untold.
+- **Cause:** the icon and the notices live in one process, and the switch was about to stop the process.
+- **Fix:** the program always runs while monitoring is on; the switch hides only the icon.
+- **Lesson:** before connecting a switch, list everything that stops with it, and compare with its label.
+
+## L-23: a rounded time shown as an exact one
+
+- **Problem:** "last check 0 seconds ago", always.
+- **Cause:** it was computed from the end of the minute slot, which lies in the future.
+- **Fix:** the service writes the time of its last round (`service.checked`).
+- **Lesson:** a time that is shown needs its own source. Slots are for bars.
+
+## L-24: an open database cannot be moved
+
+- **Problem:** turning monitoring on in a test failed with "another program has the data open".
+- **Cause:** the test itself still held a `Store`; Windows does not move a file that is open.
+- **Fix:** the store is closed before the move; if the `-wal` file is still there, somebody else has it open
+  and the move is refused.
+- **Lesson:** drop every handle before moving a file, and tell the user which program is in the way.
+
+## L-25: a name can hold an address
+
+- **Problem:** messages for Telegram must not have an IP or MAC address, but a device can be *named*
+  `cam-192-168-1-34`, and a site `192.168.1.0/24`.
+- **Fix:** `words::tells_address` finds addresses in names; the type or "a site" is told instead.
+- **Lesson:** "we never send X" must be checked on the finished text, not on the fields it is made of.
+
+## L-26: the first in a list is not the main one
+
+- **Problem:** the demonstration monitored the wrong site.
+- **Cause:** `sites()` sorts by name; the code took the first.
+- **Lesson:** choose by name or number, never by position, when the order belongs to someone else.
+
+## L-27: a table covered the round corners of its card
+
+- **Problem:** the last row painted over the lower corners; the texts of cards were also stretched, and a
+  card had an empty part below.
+- **Fix:** `TABLE_FOOT` stays free; `theme::note` puts its text in `ui.vertical`; the height of the card comes
+  from the frame before.
+- **Lesson:** look at the lower edge of every card, with few rows and with many.
+
+## L-28: a test that did not wait for its threads
+
+- **Problem:** a test of the service loop failed now and then.
+- **Cause:** the helper `tick()` returned while a round was still being answered.
+- **Fix:** it ticks until nothing is under way.
+- **Lesson:** a helper that starts work in threads returns only when this work is done.
+
+## L-29: windows-sys 0.59 has no WinRT functions
+
+- **Problem:** the feature `Win32_System_WinRT` does not exist, so the toast could not be linked.
+- **Fix:** `combase.dll` is loaded from the system folder at run time, and the types of its functions are
+  written out in `toast.rs`.
+- **Lesson:** look for the feature in the `Cargo.toml` of the crate before planning with it.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

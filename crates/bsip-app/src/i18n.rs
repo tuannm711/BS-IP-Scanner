@@ -45,6 +45,11 @@ pub fn now() -> i64 {
     Local::now().timestamp()
 }
 
+/// The local time as seconds since 1970, for schedules.
+pub fn local_seconds(time: i64) -> i64 {
+    time + i64::from(local(time).offset().local_minus_utc())
+}
+
 fn local(time: i64) -> DateTime<Local> {
     Local.timestamp_opt(time, 0).earliest().unwrap_or_default()
 }
@@ -106,6 +111,60 @@ pub fn when_short(time: i64, now: i64) -> String {
     }
 }
 
+/// How much of a time, `99,2%`. It is never rounded up: 100% means always.
+pub fn share(part: f64) -> String {
+    let tenths = (part * 1_000.0 + 1e-6).floor() as i64;
+    match tenths % 10 {
+        0 => format!("{}%", tenths / 10),
+        rest => format!("{}{}{rest}%", tenths / 10, tr(",", ".")),
+    }
+}
+
+/// `15:48`, `22:10 hôm qua`, `02:00 ngày mai`, `19/12 02:10`: a time inside a sentence.
+pub fn moment(time: i64, now: i64) -> String {
+    match days_ago(time, now) {
+        0 => clock(time),
+        1 => trf!("{} hôm qua", "{} yesterday", clock(time)),
+        -1 => trf!("{} ngày mai", "{} tomorrow", clock(time)),
+        _ => local(time).format("%d/%m %H:%M").to_string(),
+    }
+}
+
+/// `02:10 đến 02:14`, with the day when it is not today.
+pub fn from_to(from: i64, to: i64, now: i64) -> String {
+    let end = if days_ago(from, to) == 0 { clock(to) } else { moment(to, now) };
+    match days_ago(from, now) {
+        // Said once for both.
+        1 if days_ago(from, to) == 0 => {
+            trf!("{} đến {} hôm qua", "{} to {} yesterday", clock(from), end)
+        }
+        _ => trf!("{} đến {}", "{} to {}", moment(from, now), end),
+    }
+}
+
+/// `41 phút`, `1 giờ 15 phút`, `3 ngày 2 giờ`.
+pub fn how_long(seconds: i64) -> String {
+    let minutes = (seconds + 30) / 60;
+    let (hours, days) = (minutes / 60, minutes / 1_440);
+    let one = |n: i64, vi: &str, en: &str| match n {
+        _ if !is_english() => format!("{n} {vi}"),
+        1 => format!("1 {en}"),
+        _ => format!("{n} {en}s"),
+    };
+    let minute = |n| one(n, "phút", "minute");
+    let hour = |n| one(n, "giờ", "hour");
+    let two = |first: String, rest: i64, second: String| match rest {
+        0 => first,
+        _ => format!("{first} {second}"),
+    };
+    match minutes {
+        ..1 => tr("chưa đến 1 phút", "less than a minute").into(),
+        1..60 => minute(minutes),
+        60..1_440 => two(hour(hours), minutes % 60, minute(minutes % 60)),
+        _ => two(one(days, "ngày", "day"), hours % 24, hour(hours % 24)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +177,14 @@ mod tests {
         assert_eq!(when(at(23, 23, 59), now), "Hôm qua 23:59");
         assert_eq!(when(at(22, 23, 59), now), "22/12/2026");
         assert_eq!(when_short(at(1, 8, 0), now), "01/12/26");
+        assert_eq!(moment(at(23, 22, 10), now), "22:10 hôm qua");
+        assert_eq!(from_to(at(23, 22, 10), at(23, 22, 14), now), "22:10 đến 22:14 hôm qua");
+        assert_eq!(from_to(at(23, 23, 50), at(24, 0, 4), now), "23:50 hôm qua đến 00:04");
+        assert_eq!(from_to(at(19, 2, 10), at(19, 2, 21), now), "19/12 02:10 đến 02:21");
+        let texts = [10, 60, 725, 4_500, 7_200, 90_000, 266_400].map(how_long);
+        assert_eq!(texts[..4], ["chưa đến 1 phút", "1 phút", "12 phút", "1 giờ 15 phút"]);
+        assert_eq!(texts[4..], ["2 giờ", "1 ngày 1 giờ", "3 ngày 2 giờ"]);
+        assert_eq!(local_seconds(now).rem_euclid(86_400), 10 * 60);
         assert_eq!(days_until("12/03/2027", now), Some(78));
         assert_eq!(days_until("23/12/2026", now), Some(-1));
         assert_eq!(days_until("31/02/2027", now), None);

@@ -4,6 +4,7 @@ mod ask;
 mod http;
 mod letters;
 
+pub use http::post_form;
 pub use letters::composed;
 
 use crate::identify::{Clue, Question, Told};

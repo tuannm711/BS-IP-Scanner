@@ -1,21 +1,27 @@
-//! Everything the app remembers, in one SQLite file. Use one [`Store`] on one thread.
+//! Everything the app remembers, in one SQLite file. Use one [`Store`] on one thread. The window,
+//! the tray and the background service can have the same file open.
 
 mod clues;
 mod devices;
+mod monitor;
 mod scans;
 mod sites;
 mod vault;
 
 pub use devices::{HandledFinding, OpenFinding};
+pub use monitor::{
+    Beat, Latest, Notice, Sample, Service, State, Way, FOREVER, KEEP_MINUTES,
+};
 pub use scans::{Hosts, Scan, ScanLine, Sighting, Status, Summary};
 pub use sites::SiteNumbers;
 pub use vault::Files;
 
 use crate::mac::Mac;
 use crate::profile::vault::VaultError;
-use rusqlite::{Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{fmt, io};
 
 /// One entry per schema version. Never change an entry that was released; add a new one.
@@ -24,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema2.sql"),
     include_str!("schema3.sql"),
     include_str!("schema4.sql"),
+    include_str!("schema5.sql"),
 ];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.
@@ -75,16 +82,33 @@ impl From<VaultError> for StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// The program that uses the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    Window,
+    Service,
+    /// Only reads and leaves wishes.
+    Tray,
+}
+
 pub struct Store {
     db: Connection,
+    owner: Owner,
 }
 
 impl Store {
-    /// Opens or creates the file. Scans that were running when the app ended are finished as
-    /// interrupted, so only one program may have the file open.
+    /// Opens or creates the file for the window.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut store = Self { db: open_with(path, MIGRATIONS)? };
-        store.finish_interrupted()?;
+        Self::open_as(path, Owner::Window)
+    }
+
+    /// Opens or creates the file. Scans of this program that were running when it ended are
+    /// finished as interrupted, so each program may run only once.
+    pub fn open_as(path: &Path, owner: Owner) -> Result<Self> {
+        let mut store = Self { db: open_with(path, MIGRATIONS)?, owner };
+        if owner != Owner::Tray {
+            store.finish_interrupted()?;
+        }
         Ok(store)
     }
 
@@ -106,6 +130,10 @@ fn open_with(path: &Path, migrations: &[&str]) -> Result<Connection> {
         return Err(StoreError::OldSqlite(rusqlite::version()));
     }
     let mut db = Connection::open(path)?;
+    // Another program may be writing. Taking the lock at the start of a transaction means that it
+    // waits there, and never fails in the middle.
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.set_transaction_behavior(TransactionBehavior::Immediate);
     let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > migrations.len() {
         return Err(StoreError::NewerFile);
@@ -121,6 +149,11 @@ fn open_with(path: &Path, migrations: &[&str]) -> Result<Connection> {
     }
     for (done, sql) in migrations.iter().enumerate().skip(version) {
         let tx = db.transaction()?;
+        let now: usize = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if now > done {
+            // Another program did it in the meantime.
+            continue;
+        }
         tx.execute_batch(sql)?;
         tx.execute_batch(&format!("PRAGMA user_version = {}", done + 1))?;
         tx.commit()?;

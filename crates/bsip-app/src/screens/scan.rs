@@ -1,7 +1,7 @@
 //! The Scan screen: address map, table that fills while the scan runs, details.
 
 use super::about::{self, basis_name, kind_icon, maker_and_model, vendor_text};
-use super::{empty, line, menu, name_of, no_match, split, vlan_text};
+use super::{banner_box, empty, line, menu, name_of, no_match, split, vlan_text};
 use crate::app::{App, Dialog, Screen, Then};
 use crate::i18n::{clock, now, tr, when};
 use crate::model::{self, Cell, Row};
@@ -132,6 +132,23 @@ impl App {
 
     /// One message above the map, the most important one.
     fn banner(&mut self, ui: &mut Ui, rest: &mut Rect) {
+        if let Some(done) = self.service_scans().filter(|_| !self.is_scanning_here()) {
+            let title = trf!(
+                "Dịch vụ đang quét theo lịch, {}%",
+                "The service scans by schedule, {}%",
+                done
+            );
+            let text = tr(
+                "Nút Quét tạm chờ để hai lượt quét không chạy cùng lúc.",
+                "The Scan button waits, so that two scans do not run at once.",
+            );
+            let look = (icons::SCAN, (pal().accent_soft, pal().accent_dark));
+            let button = theme::button(Kind::Secondary, tr("Xem", "Show"));
+            if banner_box(ui, rest, look, (&title, text), Some(button)) {
+                self.go(Screen::Monitor);
+            }
+            return;
+        }
         let Some(site) = self.site() else { return };
         let warning = Tone::Warning.colors();
         let again = Some(tr("Quét lại", "Scan again"));
@@ -202,21 +219,8 @@ impl App {
                 (warning, icons::WARNING, title, format!("{why} {sure}"), None)
             }
         };
-        let rect = line(rest, 58.0, 14.0);
-        let (bg, fg) = colors;
-        ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
-        theme::icon(ui.painter(), icon, rect.left_center() + vec2(25.0, 0.0), 17.0, fg);
-        let mut room = rect.width() - 62.0;
-        let mut clicked = false;
-        if let Some(label) = button {
-            theme::at_right(ui, rect.shrink2(vec2(16.0, 0.0)), |ui| {
-                clicked = ui.add(theme::button(Kind::Secondary, label)).clicked();
-                room = ui.min_rect().left() - rect.left() - 62.0;
-            });
-        }
-        let at = rect.left_center() + vec2(46.0, 0.0);
-        theme::text(ui.painter(), at - vec2(0.0, 10.0), room, title, theme::semi(13.5), fg);
-        theme::text(ui.painter(), at + vec2(0.0, 10.0), room, &text, theme::regular(12.5), fg);
+        let button_at_end = button.map(|label| theme::button(Kind::Secondary, label));
+        let clicked = banner_box(ui, rest, (icon, colors), (title, &text), button_at_end);
         if clicked && button == again {
             self.scan_clicked();
         } else if clicked {
@@ -310,7 +314,12 @@ impl App {
                     }
                 }
             } else {
-                let free = self.running.is_none() && self.wanted.is_none();
+                let by_service = self.service_scans().is_some();
+                // While Windows puts the service in or out, the data moves.
+                let free = self.running.is_none()
+                    && self.wanted.is_none()
+                    && !by_service
+                    && !self.switching;
                 let button = theme::button(Kind::Primary, tr("Quét", "Scan")).icon(icons::SCAN);
                 let r = ui.add_enabled(free, button);
                 if r.clicked() {

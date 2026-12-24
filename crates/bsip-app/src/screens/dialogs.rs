@@ -1,12 +1,13 @@
 //! Questions that must be answered before the app goes on. One is open at a time.
 
+use super::monitor::asks;
 use super::scan::{explain, explain_ports};
-use crate::app::{App, Dialog, Screen, Then, Wanted};
+use crate::app::{App, Dialog, Handled, Screen, Then, Wanted};
 use crate::i18n::tr;
 use crate::network::Connection;
 use crate::settings::Ports;
 use crate::theme::{self, pal, Kind, Tone};
-use crate::{icons, titlebar, trf, NAME};
+use crate::{icons, titlebar, trf};
 use bsip_core::mac::Mac;
 use bsip_core::site::{Range, Vlan};
 use bsip_core::target::{is_block, is_internal, parse_ports, parse_targets};
@@ -145,7 +146,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Range { index, range } => edit_range(app, ctx, *index, range),
         Dialog::Vlan { index, number, vlan } => edit_vlan(app, ctx, *index, number, vlan),
         Dialog::DeleteSite { site, typed } => delete_site(app, ctx, *site, typed),
-        Dialog::Handle { finding, title, note } => handle(app, ctx, *finding, title, note),
+        Dialog::Handle { what, title, note } => handle(app, ctx, what, title, note),
+        Dialog::TurnOn { site, allowed } => asks::turn_on(app, ctx, site, allowed),
+        Dialog::TurnOff { only, delete } => asks::turn_off(app, ctx, only, delete),
+        Dialog::Watched(choice) => asks::watched(app, ctx, choice),
+        Dialog::Schedule { index, form } => asks::schedule(app, ctx, *index, form),
+        Dialog::Telegram(bot) => asks::telegram(app, ctx, bot),
         Dialog::Unsaved { then } => unsaved(app, ctx, *then),
         Dialog::Closing { stopping } => closing(app, ctx, stopping),
     };
@@ -474,7 +480,7 @@ fn delete_site(app: &mut App, ctx: &egui::Context, id: i64, typed: &mut String) 
 fn handle(
     app: &mut App,
     ctx: &egui::Context,
-    finding: i64,
+    what: &Handled,
     title: &str,
     note: &mut String,
 ) -> bool {
@@ -486,13 +492,17 @@ fn handle(
         let label = tr("Ghi chú (không bắt buộc)", "Note (optional)");
         let width = ui.available_width();
         field(ui, label, note, "", width, false);
-        say(
-            ui,
-            tr(
+        let again = match what {
+            Handled::Finding(_) => tr(
                 "Nếu lần quét sau vẫn gặp, cảnh báo sẽ hiện lại.",
                 "If the next scan sees it again, it comes back.",
             ),
-        );
+            Handled::Outages(_) => tr(
+                "Nếu lại mất kết nối, đó là một cảnh báo mới.",
+                "If it is lost again, that is a new one.",
+            ),
+        };
+        say(ui, again);
         answer = actions(
             ui,
             &[
@@ -502,7 +512,11 @@ fn handle(
         );
     });
     if answer == Some(1) {
-        app.worker.handle_finding(app.settings.site, finding, note.trim().into());
+        let (site, note) = (app.settings.site, note.trim().to_string());
+        match what {
+            Handled::Finding(id) => app.worker.handle_finding(site, *id, note),
+            Handled::Outages(ids) => app.worker.handle_outages(ids.clone(), note),
+        }
     }
     answer.is_none() && !closed
 }
@@ -602,10 +616,7 @@ impl Broken {
             let frame = Frame::new().fill(pal().subtle).corner_radius(CornerRadius::same(10));
             frame.inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let path = match std::env::var_os("BSIP_DATA_DIR") {
-                    Some(_) => self.folder.join(crate::DATA_FILE).display().to_string(),
-                    None => format!("%LOCALAPPDATA%\\{NAME}\\{}", crate::DATA_FILE),
-                };
+                let path = crate::open::shown(&self.folder.join(crate::DATA_FILE));
                 theme::label(ui, &path, theme::mono(12.0), pal().text2);
             });
             answer = actions(
