@@ -4,11 +4,11 @@
 
 **Goal:** A tested scan engine without a user interface: it finds hosts, open ports, names and MAC vendors on an IPv4 network, and can be tried from the command line.
 
-**Architecture:** One library crate, `sis-core`. The scan talks to the network only through the `Prober` trait, so its rules are tested against a network in memory; `win` holds the only Windows code. Results leave the engine as events on a channel and as a report at the end.
+**Architecture:** One library crate, `bsip-core`. The scan talks to the network only through the `Prober` trait, so its rules are tested against a network in memory; `win` holds the only Windows code. Results leave the engine as events on a channel and as a report at the end.
 
 **Tech Stack:** Rust 1.100 (`x86_64-pc-windows-gnu`), `windows-sys` 0.59, standard library threads and channels, PowerShell 7 for the vendor script.
 
-**Specification:** `docs/superpowers/specs/2026-12-24-smartipscan-phase1-design.md`, sections 3 to 5 and 14.
+**Specification:** `docs/superpowers/specs/2026-12-24-bs-ip-scanner-phase1-design.md`, sections 3 to 5 and 14.
 
 All code below was built and tested as one prototype on this machine on 2026-12-24: all 31 tests passed and clippy was clean. The prototype scanned only 127.0.0.1. Nothing has been tried on a real network yet; Task 6 does that.
 
@@ -24,6 +24,8 @@ All code below was built and tested as one prototype on this machine on 2026-12-
 | 4. Compare, tools, release | Findings list, comparison, export, ping, traceroute, one-exe release | Finished phase 1 |
 
 Plans 2 to 4 are written one at a time, each when the one before it is done, because each depends on what that one shows.
+
+**Changed on 2026-12-24:** plan 2 became two plans, so there are five; the current table is in `2026-12-24-data.md`.
 
 ## Global Constraints
 
@@ -49,7 +51,7 @@ $env:PATH="$env:USERPROFILE\.cargo\bin;D:\DevTools\binutils;$env:PATH"
 
 | File | Does |
 |---|---|
-| `Cargo.toml`, `crates/sis-core/Cargo.toml` | Workspace and crate |
+| `Cargo.toml`, `crates/bsip-core/Cargo.toml` | Workspace and crate |
 | `CLAUDE.md`, `docs/lessons-learned.md`, `.gitignore`, `.gitattributes` | Project rules |
 | `src/target.rs` | Text to addresses and ports |
 | `src/mac.rs`, `src/oui.rs`, `data/oui.tsv` | MAC addresses and vendors |
@@ -60,15 +62,15 @@ $env:PATH="$env:USERPROFILE\.cargo\bin;D:\DevTools\binutils;$env:PATH"
 | `src/win.rs` | Adapters, ping, ARP, TCP and name queries on Windows |
 | `examples/scan.rs` | Command-line trial |
 
-`src`, `data`, `examples` and `tests` are inside `crates/sis-core/`.
+`src`, `data`, `examples` and `tests` are inside `crates/bsip-core/`.
 
 ---
 
 ### Task 1: Repository and scan targets
 
 **Files:**
-- Create: `.gitignore`, `.gitattributes`, `CLAUDE.md`, `docs/lessons-learned.md`, `Cargo.toml`, `crates/sis-core/Cargo.toml`, `crates/sis-core/src/lib.rs`, `crates/sis-core/src/target.rs`
-- Test: `crates/sis-core/tests/target.rs`
+- Create: `.gitignore`, `.gitattributes`, `CLAUDE.md`, `docs/lessons-learned.md`, `Cargo.toml`, `crates/bsip-core/Cargo.toml`, `crates/bsip-core/src/lib.rs`, `crates/bsip-core/src/target.rs`
+- Test: `crates/bsip-core/tests/target.rs`
 
 **Interfaces:**
 - Consumes: nothing.
@@ -98,7 +100,7 @@ Thumbs.db
 ```markdown
 # Project rules
 
-SmartIPScan: a Windows network scanner in Rust. `crates/sis-core` is the engine (no UI).
+BS IP Scanner: a Windows network scanner in Rust. `crates/bsip-core` is the engine (no UI).
 Specification: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`.
 
 ## Workflow
@@ -146,7 +148,7 @@ Specification: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`.
 ```toml
 [workspace]
 resolver = "2"
-members = ["crates/sis-core"]
+members = ["crates/bsip-core"]
 
 [workspace.package]
 version = "0.1.0"
@@ -163,11 +165,11 @@ strip = true
 opt-level = 2
 ```
 
-`crates/sis-core/Cargo.toml`:
+`crates/bsip-core/Cargo.toml`:
 
 ```toml
 [package]
-name = "sis-core"
+name = "bsip-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -193,10 +195,10 @@ git switch -c develop
 git switch -c feature/scan-engine
 ```
 
-- [x] **Step 3: Write the failing test** in `crates/sis-core/tests/target.rs`
+- [x] **Step 3: Write the failing test** in `crates/bsip-core/tests/target.rs`
 
 ```rust
-use sis_core::target::{is_internal, parse_ports, parse_targets, TargetError, COMMON_PORTS};
+use bsip_core::target::{is_internal, parse_ports, parse_targets, TargetError, COMMON_PORTS};
 use std::net::Ipv4Addr;
 
 fn list(include: &str, exclude: &str) -> Vec<String> {
@@ -266,18 +268,18 @@ fn internal_addresses() {
 }
 ```
 
-Create `crates/sis-core/src/lib.rs` with only its first line, so the crate builds:
+Create `crates/bsip-core/src/lib.rs` with only its first line, so the crate builds:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 ```
 
 - [x] **Step 4: Run it and see it fail**
 
-Run: `cargo test -p sis-core --test target`
-Expected: FAIL, `unresolved import sis_core::target`.
+Run: `cargo test -p bsip-core --test target`
+Expected: FAIL, `unresolved import bsip_core::target`.
 
-- [x] **Step 5: Write `crates/sis-core/src/target.rs`**
+- [x] **Step 5: Write `crates/bsip-core/src/target.rs`**
 
 ```rust
 //! Turns what the user types into addresses and ports.
@@ -394,17 +396,17 @@ pub fn is_internal(ip: Ipv4Addr) -> bool {
 }
 ```
 
-`crates/sis-core/src/lib.rs`:
+`crates/bsip-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod target;
 ```
 
 - [x] **Step 6: Run the test**
 
-Run: `cargo test -p sis-core --test target`
+Run: `cargo test -p bsip-core --test target`
 Expected: PASS, 8 tests.
 
 - [x] **Step 7: Commit**
@@ -419,19 +421,19 @@ git commit -m "feat: read scan targets and ports" -m "Co-Authored-By: Claude Opu
 ### Task 2: MAC addresses and vendors
 
 **Files:**
-- Create: `crates/sis-core/src/mac.rs`, `crates/sis-core/src/oui.rs`, `crates/sis-core/data/oui.tsv`, `scripts/update-oui.ps1`
-- Modify: `crates/sis-core/src/lib.rs`
-- Test: `crates/sis-core/tests/mac.rs`
+- Create: `crates/bsip-core/src/mac.rs`, `crates/bsip-core/src/oui.rs`, `crates/bsip-core/data/oui.tsv`, `scripts/update-oui.ps1`
+- Modify: `crates/bsip-core/src/lib.rs`
+- Test: `crates/bsip-core/tests/mac.rs`
 
 **Interfaces:**
 - Consumes: nothing.
 - Produces: `mac::Mac(pub [u8; 6])` with `Display`, `FromStr`, `Mac::from_device([u8; 6]) -> Option<Mac>`, `Mac::is_randomised(self) -> bool`; `oui::vendor(Mac) -> Option<&'static str>`.
 
-- [x] **Step 1: Write the failing test** in `crates/sis-core/tests/mac.rs`
+- [x] **Step 1: Write the failing test** in `crates/bsip-core/tests/mac.rs`
 
 ```rust
-use sis_core::mac::Mac;
-use sis_core::oui::{vendor, Table};
+use bsip_core::mac::Mac;
+use bsip_core::oui::{vendor, Table};
 
 fn mac(text: &str) -> Mac {
     text.parse().unwrap()
@@ -482,10 +484,10 @@ fn the_built_in_table_knows_real_vendors() {
 
 - [x] **Step 2: Run it and see it fail**
 
-Run: `cargo test -p sis-core --test mac`
-Expected: FAIL, `unresolved import sis_core::mac`.
+Run: `cargo test -p bsip-core --test mac`
+Expected: FAIL, `unresolved import bsip_core::mac`.
 
-- [x] **Step 3: Write `crates/sis-core/src/mac.rs`**
+- [x] **Step 3: Write `crates/bsip-core/src/mac.rs`**
 
 ```rust
 //! Hardware addresses.
@@ -543,7 +545,7 @@ impl FromStr for Mac {
 }
 ```
 
-- [x] **Step 4: Write `crates/sis-core/src/oui.rs`**
+- [x] **Step 4: Write `crates/bsip-core/src/oui.rs`**
 
 ```rust
 //! Vendor names from the IEEE registry.
@@ -584,10 +586,10 @@ pub fn vendor(mac: Mac) -> Option<&'static str> {
 }
 ```
 
-`crates/sis-core/src/lib.rs`:
+`crates/bsip-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod mac;
 pub mod oui;
@@ -597,16 +599,16 @@ pub mod target;
 - [x] **Step 5: Write `scripts/update-oui.ps1`**
 
 ```powershell
-# Writes crates/sis-core/data/oui.tsv from the public IEEE registry.
+# Writes crates/bsip-core/data/oui.tsv from the public IEEE registry.
 #   .\scripts\update-oui.ps1                  downloads the three lists (about 5 MB)
 #   .\scripts\update-oui.ps1 -From C:\lists   uses oui.csv, mam.csv and oui36.csv in that folder
-param([string]$From, [string]$Out = "$PSScriptRoot\..\crates\sis-core\data\oui.tsv")
+param([string]$From, [string]$Out = "$PSScriptRoot\..\crates\bsip-core\data\oui.tsv")
 $ErrorActionPreference = 'Stop'
 
 $lists = [ordered]@{ 'oui.csv' = 'oui/oui.csv'; 'mam.csv' = 'oui28/mam.csv'; 'oui36.csv' = 'oui36/oui36.csv' }
 $temp = $null
 if (-not $From) {
-    $temp = Join-Path ([IO.Path]::GetTempPath()) "sis-oui-$PID"
+    $temp = Join-Path ([IO.Path]::GetTempPath()) "bsip-oui-$PID"
     New-Item -ItemType Directory -Path $temp | Out-Null
     foreach ($name in $lists.Keys) {
         Invoke-WebRequest "https://standards-oui.ieee.org/$($lists[$name])" -OutFile (Join-Path $temp $name)
@@ -639,11 +641,11 @@ try {
 This downloads three public lists from `standards-oui.ieee.org`, about 5 MB. **Ask the owner before downloading.** If they prefer, they can download the files themselves and use `-From`.
 
 Run: `pwsh -File scripts\update-oui.ps1`
-Expected: one line with the number of vendors, tens of thousands, and `crates/sis-core/data/oui.tsv` exists.
+Expected: one line with the number of vendors, tens of thousands, and `crates/bsip-core/data/oui.tsv` exists.
 
 - [x] **Step 7: Run the test**
 
-Run: `cargo test -p sis-core --test mac`
+Run: `cargo test -p bsip-core --test mac`
 Expected: PASS, 5 tests.
 
 - [x] **Step 8: Commit**
@@ -658,20 +660,20 @@ git commit -m "feat: read MAC addresses and find their vendors" -m "Co-Authored-
 ### Task 3: Names from the network
 
 **Files:**
-- Create: `crates/sis-core/src/text.rs`, `crates/sis-core/src/dns.rs`, `crates/sis-core/src/netbios.rs`
-- Modify: `crates/sis-core/src/lib.rs`
-- Test: `crates/sis-core/tests/packets.rs`
+- Create: `crates/bsip-core/src/text.rs`, `crates/bsip-core/src/dns.rs`, `crates/bsip-core/src/netbios.rs`
+- Modify: `crates/bsip-core/src/lib.rs`
+- Test: `crates/bsip-core/tests/packets.rs`
 
 **Interfaces:**
 - Consumes: `mac::Mac::from_device` (Task 2).
 - Produces: `text::clean(&str) -> Option<String>`; `dns::ptr_query(id: u16, ip: Ipv4Addr, unicast_reply: bool) -> Vec<u8>`; `dns::ptr_answer(&[u8], id: u16) -> Option<String>`; `netbios::status_query(id: u16) -> Vec<u8>`; `netbios::status_answer(&[u8], id: u16) -> Option<(Option<String>, Option<Mac>)>`.
 
-- [x] **Step 1: Write the failing test** in `crates/sis-core/tests/packets.rs`
+- [x] **Step 1: Write the failing test** in `crates/bsip-core/tests/packets.rs`
 
 ```rust
-use sis_core::dns::{ptr_answer, ptr_query};
-use sis_core::netbios::{status_answer, status_query};
-use sis_core::text::clean;
+use bsip_core::dns::{ptr_answer, ptr_query};
+use bsip_core::netbios::{status_answer, status_query};
+use bsip_core::text::clean;
 use std::net::Ipv4Addr;
 
 const IP: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 50);
@@ -754,10 +756,10 @@ fn names_from_the_network_are_cleaned() {
 
 - [x] **Step 2: Run it and see it fail**
 
-Run: `cargo test -p sis-core --test packets`
-Expected: FAIL, `unresolved import sis_core::dns`.
+Run: `cargo test -p bsip-core --test packets`
+Expected: FAIL, `unresolved import bsip_core::dns`.
 
-- [x] **Step 3: Write `crates/sis-core/src/text.rs`**
+- [x] **Step 3: Write `crates/bsip-core/src/text.rs`**
 
 ```rust
 //! Text that came from the network.
@@ -779,7 +781,7 @@ pub fn clean(raw: &str) -> Option<String> {
 }
 ```
 
-- [x] **Step 4: Write `crates/sis-core/src/dns.rs`**
+- [x] **Step 4: Write `crates/bsip-core/src/dns.rs`**
 
 ```rust
 //! The part of DNS needed to ask for the name of an address, over DNS and over mDNS.
@@ -866,7 +868,7 @@ pub fn ptr_answer(data: &[u8], id: u16) -> Option<String> {
 }
 ```
 
-- [x] **Step 5: Write `crates/sis-core/src/netbios.rs`**
+- [x] **Step 5: Write `crates/bsip-core/src/netbios.rs`**
 
 ```rust
 //! NetBIOS node status: the computer name and MAC address of Windows and Samba machines.
@@ -904,10 +906,10 @@ pub fn status_answer(data: &[u8], id: u16) -> Option<(Option<String>, Option<Mac
 }
 ```
 
-`crates/sis-core/src/lib.rs`:
+`crates/bsip-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod dns;
 pub mod mac;
@@ -919,7 +921,7 @@ pub mod text;
 
 - [x] **Step 6: Run the test**
 
-Run: `cargo test -p sis-core --test packets`
+Run: `cargo test -p bsip-core --test packets`
 Expected: PASS, 6 tests.
 
 - [x] **Step 7: Commit**
@@ -934,20 +936,20 @@ git commit -m "feat: ask for names over DNS, mDNS and NetBIOS" -m "Co-Authored-B
 ### Task 4: The scan
 
 **Files:**
-- Create: `crates/sis-core/src/probe.rs`, `crates/sis-core/src/scan.rs`
-- Modify: `crates/sis-core/src/lib.rs`
-- Test: `crates/sis-core/tests/scan.rs`
+- Create: `crates/bsip-core/src/probe.rs`, `crates/bsip-core/src/scan.rs`
+- Modify: `crates/bsip-core/src/lib.rs`
+- Test: `crates/bsip-core/tests/scan.rs`
 
 **Interfaces:**
 - Consumes: `mac::Mac` (Task 2).
 - Produces: `probe::Prober` (trait), `probe::PingReply { rtt_ms: u32, ttl: u8 }`, `probe::Names` with `best()`; `scan::run(&ScanOptions, &dyn Prober, &StopFlag, &Sender<ScanEvent>) -> ScanReport`; `scan::ScanOptions::new(targets, ports)` and `.gentle()`; `scan::StopFlag` with `stop()` and `is_set()`; `scan::{Host, Phase, ScanEvent, ScanReport}`.
 
-- [x] **Step 1: Write the failing test** in `crates/sis-core/tests/scan.rs`
+- [x] **Step 1: Write the failing test** in `crates/bsip-core/tests/scan.rs`
 
 ```rust
-use sis_core::mac::Mac;
-use sis_core::probe::{Names, PingReply, Prober};
-use sis_core::scan::{run, Phase, ScanEvent, ScanOptions, ScanReport, StopFlag};
+use bsip_core::mac::Mac;
+use bsip_core::probe::{Names, PingReply, Prober};
+use bsip_core::scan::{run, Phase, ScanEvent, ScanOptions, ScanReport, StopFlag};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::mpsc::channel;
@@ -1121,10 +1123,10 @@ fn stop_also_ends_the_search_for_hosts() {
 
 - [x] **Step 2: Run it and see it fail**
 
-Run: `cargo test -p sis-core --test scan`
-Expected: FAIL, `unresolved import sis_core::probe`.
+Run: `cargo test -p bsip-core --test scan`
+Expected: FAIL, `unresolved import bsip_core::probe`.
 
-- [x] **Step 3: Write `crates/sis-core/src/probe.rs`**
+- [x] **Step 3: Write `crates/bsip-core/src/probe.rs`**
 
 ```rust
 //! What the scanner can ask a host. The real answers come from `win`, test answers from fakes.
@@ -1168,7 +1170,7 @@ pub trait Prober: Sync {
 }
 ```
 
-- [x] **Step 4: Write `crates/sis-core/src/scan.rs`**
+- [x] **Step 4: Write `crates/bsip-core/src/scan.rs`**
 
 ```rust
 //! Runs one scan: find hosts, try ports, ask for names.
@@ -1407,10 +1409,10 @@ pub fn run(
 }
 ```
 
-`crates/sis-core/src/lib.rs`:
+`crates/bsip-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod dns;
 pub mod mac;
@@ -1424,7 +1426,7 @@ pub mod text;
 
 - [x] **Step 5: Run the test**
 
-Run: `cargo test -p sis-core --test scan`
+Run: `cargo test -p bsip-core --test scan`
 Expected: PASS, 7 tests.
 
 - [x] **Step 6: Commit**
@@ -1439,9 +1441,9 @@ git commit -m "feat: scan for hosts, ports and names" -m "Co-Authored-By: Claude
 ### Task 5: Windows probes and the command-line trial
 
 **Files:**
-- Create: `crates/sis-core/src/net.rs`, `crates/sis-core/src/win.rs`, `crates/sis-core/examples/scan.rs`
-- Modify: `crates/sis-core/src/lib.rs`
-- Test: `crates/sis-core/tests/net.rs`, `crates/sis-core/tests/windows.rs`
+- Create: `crates/bsip-core/src/net.rs`, `crates/bsip-core/src/win.rs`, `crates/bsip-core/examples/scan.rs`
+- Modify: `crates/bsip-core/src/lib.rs`
+- Test: `crates/bsip-core/tests/net.rs`, `crates/bsip-core/tests/windows.rs`
 
 **Interfaces:**
 - Consumes: `probe::{Prober, PingReply, Names}` (Task 4), `dns` and `netbios` (Task 3), `scan::run` (Task 4), `oui::vendor` (Task 2), `target` (Task 1).
@@ -1449,10 +1451,10 @@ git commit -m "feat: scan for hosts, ports and names" -m "Co-Authored-By: Claude
 
 - [x] **Step 1: Write the failing tests**
 
-`crates/sis-core/tests/net.rs`:
+`crates/bsip-core/tests/net.rs`:
 
 ```rust
-use sis_core::net::Adapter;
+use bsip_core::net::Adapter;
 
 #[test]
 fn on_link_follows_the_prefix() {
@@ -1473,14 +1475,14 @@ fn on_link_follows_the_prefix() {
 }
 ```
 
-`crates/sis-core/tests/windows.rs`:
+`crates/bsip-core/tests/windows.rs`:
 
 ```rust
 //! Uses only this computer: the loopback address and the list of adapters.
 #![cfg(windows)]
 
-use sis_core::probe::Prober;
-use sis_core::win::WindowsProber;
+use bsip_core::probe::Prober;
+use bsip_core::win::WindowsProber;
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::{Duration, Instant};
 
@@ -1526,10 +1528,10 @@ fn knows_its_own_mac_address() {
 
 - [x] **Step 2: Run them and see them fail**
 
-Run: `cargo test -p sis-core --test net --test windows`
-Expected: FAIL, `unresolved import sis_core::net` and `sis_core::win`.
+Run: `cargo test -p bsip-core --test net --test windows`
+Expected: FAIL, `unresolved import bsip_core::net` and `bsip_core::win`.
 
-- [x] **Step 3: Write `crates/sis-core/src/net.rs`**
+- [x] **Step 3: Write `crates/bsip-core/src/net.rs`**
 
 ```rust
 //! Network adapters of this computer.
@@ -1556,7 +1558,7 @@ impl Adapter {
 }
 ```
 
-- [x] **Step 4: Write `crates/sis-core/src/win.rs`**
+- [x] **Step 4: Write `crates/bsip-core/src/win.rs`**
 
 ```rust
 //! Questions to the network through the Windows API. Needs no administrator rights.
@@ -1703,7 +1705,7 @@ impl Prober for WindowsProber {
     }
 
     fn ping(&self, ip: Ipv4Addr, timeout: Duration) -> Option<PingReply> {
-        const DATA: [u8; 32] = *b"SmartIPScan ping. SmartIPScan. .";
+        const DATA: [u8; 32] = *b"BS IP Scanner ping..............";
         let mut reply = [0u64; 32];
         let ms = timeout.as_millis().clamp(1, 60_000) as u32;
         let options = IP_OPTION_INFORMATION {
@@ -1765,10 +1767,10 @@ impl Prober for WindowsProber {
 }
 ```
 
-`crates/sis-core/src/lib.rs`:
+`crates/bsip-core/src/lib.rs`:
 
 ```rust
-//! The engine of SmartIPScan. No user interface in here.
+//! The engine of BS IP Scanner. No user interface in here.
 
 pub mod dns;
 pub mod mac;
@@ -1783,16 +1785,16 @@ pub mod text;
 pub mod win;
 ```
 
-- [x] **Step 5: Write `crates/sis-core/examples/scan.rs`**
+- [x] **Step 5: Write `crates/bsip-core/examples/scan.rs`**
 
 ```rust
 //! Scans from the command line, to try the engine before there is an app:
-//! `cargo run --release -p sis-core --example scan -- 192.168.1.0/24 [ports]`
+//! `cargo run --release -p bsip-core --example scan -- 192.168.1.0/24 [ports]`
 //! Only scan networks you are allowed to scan.
 
-use sis_core::scan::{run, ScanEvent, ScanOptions, StopFlag};
-use sis_core::win::WindowsProber;
-use sis_core::{oui, target};
+use bsip_core::scan::{run, ScanEvent, ScanOptions, StopFlag};
+use bsip_core::win::WindowsProber;
+use bsip_core::{oui, target};
 use std::error::Error;
 use std::sync::mpsc::channel;
 use std::time::Instant;
@@ -1858,7 +1860,7 @@ Expected: no warnings.
 
 - [x] **Step 7: Try it on this computer only**
 
-Run: `cargo run --release -p sis-core --example scan -- 127.0.0.1`
+Run: `cargo run --release -p bsip-core --example scan -- 127.0.0.1`
 Expected: three progress lines, then one host `127.0.0.1` with the ports open on this PC (135 and 445 in the prototype), in about 3 seconds.
 
 - [x] **Step 8: Commit**
@@ -1875,7 +1877,7 @@ git commit -m "feat: probe the network through the Windows API" -m "Co-Authored-
 The automatic tests cannot show whether the engine agrees with real devices. This task needs the owner: **ask which range may be scanned, and wait for the answer.** Do not write addresses, names or MACs of real devices into the repository.
 
 **Files:**
-- Modify: `docs/lessons-learned.md`; `crates/sis-core/src/win.rs` only if Step 3 fails.
+- Modify: `docs/lessons-learned.md`; `crates/bsip-core/src/win.rs` only if Step 3 fails.
 
 **Interfaces:**
 - Consumes: the example from Task 5.
@@ -1883,7 +1885,7 @@ The automatic tests cannot show whether the engine agrees with real devices. Thi
 
 - [ ] **Step 1: Scan the allowed range twice**
 
-Run: `cargo run --release -p sis-core --example scan -- <range the owner gave>`
+Run: `cargo run --release -p bsip-core --example scan -- <range the owner gave>`
 Expected: both runs list the same devices, apart from phones that sleep. With about 100 devices in a /24, addresses, ports and names are complete within 30 s.
 
 - [ ] **Step 2: Compare with another IP scanner the owner trusts**

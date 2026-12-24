@@ -1,0 +1,178 @@
+//! Everything the app remembers, in one SQLite file. Use one [`Store`] on one thread.
+
+mod devices;
+mod scans;
+mod sites;
+
+pub use devices::OpenFinding;
+pub use scans::{Hosts, Scan, Status, Summary};
+
+use crate::mac::Mac;
+use rusqlite::{Connection, OptionalExtension, Row};
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::{fmt, io};
+
+/// One entry per schema version. Never change an entry that was released; add a new one.
+const MIGRATIONS: &[&str] = &[include_str!("schema1.sql")];
+
+/// SQLite 3.24, the oldest with everything our SQL uses.
+const OLDEST_SQLITE: i32 = 3_024_000;
+
+#[derive(Debug)]
+pub enum StoreError {
+    /// This Windows has an SQLite that is too old; its version.
+    OldSqlite(&'static str),
+    /// The file was written by a newer version of the app. Nothing was changed.
+    NewerFile,
+    Sqlite(rusqlite::Error),
+    Io(io::Error),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OldSqlite(version) => write!(f, "SQLite {version} of this Windows is too old"),
+            Self::NewerFile => write!(f, "the data was written by a newer version"),
+            Self::Sqlite(e) => e.fmt(f),
+            Self::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
+
+impl From<io::Error> for StoreError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+pub struct Store {
+    db: Connection,
+}
+
+impl Store {
+    /// Opens or creates the file. Scans that were running when the app ended are finished as
+    /// interrupted, so only one program may have the file open.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut store = Self { db: open_with(path, MIGRATIONS)? };
+        store.finish_interrupted()?;
+        Ok(store)
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        let mut query = self.db.prepare_cached("SELECT value FROM setting WHERE key = ?1")?;
+        Ok(query.query_row([key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let sql = "INSERT INTO setting (key, value) VALUES (?1, ?2)
+                   ON CONFLICT (key) DO UPDATE SET value = excluded.value";
+        self.db.execute(sql, [key, value])?;
+        Ok(())
+    }
+}
+
+fn open_with(path: &Path, migrations: &[&str]) -> Result<Connection> {
+    if rusqlite::version_number() < OLDEST_SQLITE {
+        return Err(StoreError::OldSqlite(rusqlite::version()));
+    }
+    let mut db = Connection::open(path)?;
+    let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > migrations.len() {
+        return Err(StoreError::NewerFile);
+    }
+    db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+    if 0 < version && version < migrations.len() {
+        // Moves everything from the log into the file, so the copy is complete.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        std::fs::copy(path, backup_path(path, version))?;
+    }
+    for (done, sql) in migrations.iter().enumerate().skip(version) {
+        let tx = db.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.execute_batch(&format!("PRAGMA user_version = {}", done + 1))?;
+        tx.commit()?;
+    }
+    Ok(db)
+}
+
+fn backup_path(path: &Path, version: usize) -> PathBuf {
+    path.with_extension(format!("v{version}.bak"))
+}
+
+fn ip(row: &Row, column: &str) -> rusqlite::Result<Ipv4Addr> {
+    Ok(row.get::<_, u32>(column)?.into())
+}
+
+fn maybe_ip(row: &Row, column: &str) -> rusqlite::Result<Option<Ipv4Addr>> {
+    Ok(row.get::<_, Option<u32>>(column)?.map(Ipv4Addr::from))
+}
+
+fn mac(row: &Row, column: &str) -> rusqlite::Result<Option<Mac>> {
+    Ok(row.get::<_, Option<String>>(column)?.and_then(|text| text.parse().ok()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bsip-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_new_version_copies_the_file_first() {
+        let dir = folder("migrate");
+        let path = dir.join("data.db");
+        let first = "CREATE TABLE a (x); INSERT INTO a VALUES (7);";
+        drop(open_with(&path, &[first]).unwrap());
+        assert!(!backup_path(&path, 1).exists(), "nothing to save in a new file");
+
+        let db = open_with(&path, &[first, "DELETE FROM a;"]).unwrap();
+        let count = |db: &Connection| db.query_row("SELECT count(*) FROM a", [], |r| r.get(0));
+        assert_eq!(count(&db), Ok(0));
+        let copy = Connection::open(backup_path(&path, 1)).unwrap();
+        assert_eq!(count(&copy), Ok(1));
+        drop((db, copy));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_migration_changes_nothing() {
+        let dir = folder("failed");
+        let path = dir.join("data.db");
+        let first = "CREATE TABLE a (x);";
+        drop(open_with(&path, &[first]).unwrap());
+        assert!(open_with(&path, &[first, "DROP TABLE a; nonsense;"]).is_err());
+        let db = open_with(&path, &[first]).unwrap();
+        db.execute("INSERT INTO a VALUES (1)", []).unwrap();
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_a_newer_version_is_left_alone() {
+        let dir = folder("newer");
+        let path = dir.join("data.db");
+        Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 99").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(open_with(&path, MIGRATIONS), Err(StoreError::NewerFile)));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no other file appeared");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

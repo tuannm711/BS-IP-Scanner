@@ -142,7 +142,7 @@ impl Prober for WindowsProber {
     }
 
     fn ping(&self, ip: Ipv4Addr, timeout: Duration) -> Option<PingReply> {
-        const DATA: [u8; 32] = *b"SmartIPScan ping. SmartIPScan. .";
+        const DATA: [u8; 32] = *b"BS IP Scanner ping..............";
         let mut reply = [0u64; 32];
         let ms = timeout.as_millis().clamp(1, 60_000) as u32;
         let options = IP_OPTION_INFORMATION {

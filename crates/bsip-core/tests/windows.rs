@@ -1,8 +1,8 @@
 //! Uses only this computer: the loopback address and the list of adapters.
 #![cfg(windows)]
 
-use sis_core::probe::Prober;
-use sis_core::win::WindowsProber;
+use bsip_core::probe::Prober;
+use bsip_core::win::WindowsProber;
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::{Duration, Instant};
 

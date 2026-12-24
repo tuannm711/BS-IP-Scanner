@@ -1,10 +1,10 @@
 //! Scans from the command line, to try the engine before there is an app:
-//! `cargo run --release -p sis-core --example scan -- 192.168.1.0/24 [ports]`
+//! `cargo run --release -p bsip-core --example scan -- 192.168.1.0/24 [ports]`
 //! Only scan networks you are allowed to scan.
 
-use sis_core::scan::{run, ScanEvent, ScanOptions, StopFlag};
-use sis_core::win::WindowsProber;
-use sis_core::{oui, target};
+use bsip_core::scan::{run, ScanEvent, ScanOptions, StopFlag};
+use bsip_core::win::WindowsProber;
+use bsip_core::{oui, target};
 use std::error::Error;
 use std::sync::mpsc::channel;
 use std::time::Instant;

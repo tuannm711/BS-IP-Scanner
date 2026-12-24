@@ -22,6 +22,18 @@ impl Mac {
         let prefix = [self.0[0], self.0[1], self.0[2]];
         self.0[0] & 2 == 2 && !VIRTUAL.contains(&prefix)
     }
+
+    /// True for the addresses of redundant routers (VRRP, HSRP, GLBP). They come from a standard,
+    /// so different networks have the same ones.
+    pub fn is_virtual_router(self) -> bool {
+        matches!(
+            self.0,
+            [0x00, 0x00, 0x5E, 0x00, 0x01, _]
+                | [0x00, 0x00, 0x0C, 0x07, 0xAC, _]
+                | [0x00, 0x00, 0x0C, 0x9F, 0xF0..=0xFF, _]
+                | [0x00, 0x07, 0xB4, 0x00, _, _]
+        )
+    }
 }
 
 impl fmt::Display for Mac {
