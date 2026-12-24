@@ -1,0 +1,123 @@
+//! What the user should look at after a scan.
+
+use crate::device::State;
+use crate::mac::Mac;
+use crate::site::Site;
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    High,
+    Warning,
+    Information,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// A device marked "not allowed" is online.
+    NotAllowed,
+    /// The gateway's IP answers with another MAC address.
+    GatewayChanged,
+    NewDevice,
+    /// An approved device is outside its allowed VLANs.
+    WrongVlan,
+    /// Another device uses an address that is some device's fixed IP.
+    FixedIpTaken,
+    /// Another device than before uses an address. Normal with DHCP.
+    MacChanged,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 6] = [
+        Kind::NotAllowed,
+        Kind::GatewayChanged,
+        Kind::NewDevice,
+        Kind::WrongVlan,
+        Kind::FixedIpTaken,
+        Kind::MacChanged,
+    ];
+
+    /// The name in the database. Never change one.
+    pub fn code(self) -> &'static str {
+        match self {
+            Kind::NotAllowed => "not_allowed",
+            Kind::GatewayChanged => "gateway_changed",
+            Kind::NewDevice => "new_device",
+            Kind::WrongVlan => "wrong_vlan",
+            Kind::FixedIpTaken => "fixed_ip_taken",
+            Kind::MacChanged => "mac_changed",
+        }
+    }
+
+    pub fn severity(self) -> Severity {
+        match self {
+            Kind::NotAllowed | Kind::GatewayChanged => Severity::High,
+            Kind::NewDevice | Kind::WrongVlan | Kind::FixedIpTaken => Severity::Warning,
+            Kind::MacChanged => Severity::Information,
+        }
+    }
+}
+
+/// One host of the finished scan with the device it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub device: i64,
+    pub ip: Ipv4Addr,
+    pub mac: Option<Mac>,
+    pub is_new: bool,
+    pub state: State,
+    pub allowed_vlans: Vec<u16>,
+}
+
+/// What was known before the scan.
+#[derive(Debug, Default)]
+pub struct Before {
+    /// The MAC address that used each IP last.
+    pub macs: HashMap<Ipv4Addr, Mac>,
+    /// The device each fixed IP belongs to.
+    pub fixed: HashMap<Ipv4Addr, i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub kind: Kind,
+    pub device: i64,
+    pub ip: Ipv4Addr,
+    /// The earlier MAC address, or the number of the wrong VLAN.
+    pub detail: String,
+}
+
+pub fn check(site: &Site, seen: &[Seen], before: &Before) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for s in seen {
+        let mut add = |kind, detail: String| {
+            out.push(Finding { kind, device: s.device, ip: s.ip, detail });
+        };
+        if s.state == State::NotAllowed {
+            add(Kind::NotAllowed, String::new());
+        }
+        if s.is_new {
+            add(Kind::NewDevice, String::new());
+        }
+        if s.state == State::Approved && !s.allowed_vlans.is_empty() {
+            if let Some(vlan) = site.vlan_of(s.ip) {
+                if !s.allowed_vlans.contains(&vlan.number) {
+                    add(Kind::WrongVlan, vlan.number.to_string());
+                }
+            }
+        }
+        let Some(mac) = s.mac else { continue };
+        let previous = before.macs.get(&s.ip).filter(|m| **m != mac);
+        if site.gateway_ip == Some(s.ip) {
+            if let Some(own) = site.gateway_mac.filter(|own| *own != mac) {
+                add(Kind::GatewayChanged, own.to_string());
+            }
+        } else if before.fixed.get(&s.ip).is_some_and(|owner| *owner != s.device) {
+            add(Kind::FixedIpTaken, String::new());
+        } else if let Some(previous) = previous {
+            add(Kind::MacChanged, previous.to_string());
+        }
+    }
+    out
+}
