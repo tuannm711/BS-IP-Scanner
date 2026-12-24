@@ -388,7 +388,8 @@ mod tests {
             identified: None,
         };
         for kind in Kind::ALL {
-            let f = Finding { kind, device: 1, ip: device.ip, detail: "1".into() };
+            let (detail, place) = ("1".into(), String::new());
+            let f = Finding { kind, device: 1, ip: device.ip, detail, place };
             let (title, text) = describe(&f, std::slice::from_ref(&device), None, None);
             assert!(title.contains("PC-KHO") || title.contains("192.168.1.7"), "{title}");
             assert!(text.len() > 10, "{text}");

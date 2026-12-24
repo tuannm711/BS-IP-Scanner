@@ -3,12 +3,16 @@
 
 mod clues;
 mod devices;
+#[cfg(windows)]
+mod infra;
 mod monitor;
 mod scans;
 mod sites;
 mod vault;
 
 pub use devices::{HandledFinding, OpenFinding};
+#[cfg(windows)]
+pub use infra::{Access, Box, Saved, Use};
 pub use monitor::{
     Beat, Latest, Notice, Sample, Service, State, Way, FOREVER, KEEP_MINUTES,
 };
@@ -31,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema3.sql"),
     include_str!("schema4.sql"),
     include_str!("schema5.sql"),
+    include_str!("schema6.sql"),
 ];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.

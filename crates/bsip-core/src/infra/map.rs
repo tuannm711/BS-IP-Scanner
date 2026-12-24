@@ -270,7 +270,8 @@ impl<'a> Builder<'a> {
                 let far_port = far_port.map(|p| self.port(far, p.index));
                 // The other end said the same.
                 let same = all.iter_mut().find(|c| {
-                    let fits = |a: Option<u32>, b: Option<u32>| a.is_none() || b.is_none() || a == b;
+                    let fits =
+                        |a: Option<u32>, b: Option<u32>| a.is_none() || b.is_none() || a == b;
                     (c.a.0, c.b.0) == (far, *id)
                         && fits(c.b.1, Some(port))
                         && fits(c.a.1, far_port)
@@ -291,7 +292,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let switches: Vec<i64> = self.gears.keys().copied().filter(|g| self.is_switch(*g)).collect();
+        let all_gears = self.gears.keys().copied();
+        let switches: Vec<i64> = all_gears.filter(|g| self.is_switch(*g)).collect();
         let sees = |a: i64, b: i64| self.sees.get(&(a, b)).copied();
         for (i, a) in switches.iter().enumerate() {
             for b in &switches[i + 1..] {
@@ -594,7 +596,8 @@ impl Map {
     pub fn on(&self, node: Node) -> impl Iterator<Item = (i64, &Place)> {
         let is_point = |id: i64| {
             let n = Node::Device(id);
-            self.roots.contains(&n) || self.links.iter().any(|l| [l.upper.node, l.lower.node].contains(&n))
+            let is_end = |l: &Link| l.upper.node == n || l.lower.node == n;
+            self.roots.contains(&n) || self.links.iter().any(is_end)
         };
         let here = move |(id, p): &(&i64, &Place)| p.at == node && !is_point(**id);
         self.places.iter().filter(here).map(|(id, p)| (*id, p))
@@ -786,7 +789,8 @@ pub mod tests {
     fn what_the_user_wrote_fills_the_gaps_only() {
         let all = [known(1, Some(Kind::Router)), known(2, SWITCH), known(10, PC), known(11, PC)];
         let read = [(2, switch(2, 8, &[(1, 10)]))];
-        let record = |id, child, parent, port: &str| Record { id, child, parent, port: port.into() };
+        let record =
+            |id, child, parent, port: &str| Record { id, child, parent, port: port.into() };
         let records = [
             record(1, D(2), D(1), "LAN1"),
             record(2, D(10), D(2), "gi3"),

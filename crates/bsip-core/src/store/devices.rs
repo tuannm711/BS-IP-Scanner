@@ -27,7 +27,7 @@ fn finding(r: &Row) -> rusqlite::Result<Option<Finding>> {
     let code: String = r.get("kind")?;
     let Some(kind) = Kind::ALL.into_iter().find(|k| k.code() == code) else { return Ok(None) };
     let (device, ip) = (r.get("device_id")?, ip(r, "ip")?);
-    Ok(Some(Finding { kind, device, ip, detail: r.get("detail")? }))
+    Ok(Some(Finding { kind, device, ip, detail: r.get("detail")?, place: r.get("place")? }))
 }
 
 pub(super) fn state(number: i64) -> State {

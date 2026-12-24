@@ -26,16 +26,33 @@ pub enum Kind {
     FixedIpTaken,
     /// Another device than before uses an address. Normal with DHCP.
     MacChanged,
+    /// A device is at another port of a switch than before.
+    Moved,
+    /// A port receives many damaged packets.
+    PortErrors,
+    /// Several devices are behind a port that had none or one.
+    HiddenSwitch,
+    /// The line to another switch is down.
+    LineDown,
+    /// The VLANs of a line between switches are others than before.
+    PortVlans,
+    Firmware,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 12] = [
         Kind::NotAllowed,
         Kind::GatewayChanged,
         Kind::NewDevice,
         Kind::WrongVlan,
         Kind::FixedIpTaken,
         Kind::MacChanged,
+        Kind::Moved,
+        Kind::PortErrors,
+        Kind::HiddenSwitch,
+        Kind::LineDown,
+        Kind::PortVlans,
+        Kind::Firmware,
     ];
 
     /// The name in the database. Never change one.
@@ -47,14 +64,22 @@ impl Kind {
             Kind::WrongVlan => "wrong_vlan",
             Kind::FixedIpTaken => "fixed_ip_taken",
             Kind::MacChanged => "mac_changed",
+            Kind::Moved => "moved",
+            Kind::PortErrors => "port_errors",
+            Kind::HiddenSwitch => "hidden_switch",
+            Kind::LineDown => "line_down",
+            Kind::PortVlans => "port_vlans",
+            Kind::Firmware => "firmware",
         }
     }
 
     pub fn severity(self) -> Severity {
         match self {
             Kind::NotAllowed | Kind::GatewayChanged => Severity::High,
+            Kind::HiddenSwitch | Kind::LineDown => Severity::High,
             Kind::NewDevice | Kind::WrongVlan | Kind::FixedIpTaken => Severity::Warning,
-            Kind::MacChanged => Severity::Information,
+            Kind::Moved | Kind::PortErrors | Kind::PortVlans => Severity::Warning,
+            Kind::MacChanged | Kind::Firmware => Severity::Information,
         }
     }
 }
@@ -84,15 +109,19 @@ pub struct Finding {
     pub kind: Kind,
     pub device: i64,
     pub ip: Ipv4Addr,
-    /// The earlier MAC address, or the number of the wrong VLAN.
+    /// The earlier MAC address, or the number of the wrong VLAN. For the findings of switches: the
+    /// port before (moved), the number (errors, devices), the other end (line), the VLANs taken
+    /// away and added, with a tab between, or the version before.
     pub detail: String,
+    /// The port, for the findings of switches.
+    pub place: String,
 }
 
 pub fn check(site: &Site, seen: &[Seen], before: &Before) -> Vec<Finding> {
     let mut out = Vec::new();
     for s in seen {
         let mut add = |kind, detail: String| {
-            out.push(Finding { kind, device: s.device, ip: s.ip, detail });
+            out.push(Finding { kind, device: s.device, ip: s.ip, detail, place: String::new() });
         };
         if s.state == State::NotAllowed {
             add(Kind::NotAllowed, String::new());
