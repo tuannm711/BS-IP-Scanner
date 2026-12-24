@@ -205,6 +205,8 @@ A site has a name, notes, scan ranges with exclusions, a list of VLANs (number, 
 purpose) and a fingerprint: the IP and MAC of its gateway.
 
 - At start the app suggests the site whose gateway matches.
+- Redundant routers (VRRP, HSRP, GLBP) use standard MACs that other networks have as well. Such a MAC
+  never confirms a site; the app then asks as if the fingerprint were unknown.
 - If the selected site has a fingerprint that does not match the current gateway, the app asks before
   scanning. This keeps the devices of one customer out of another customer's list.
 - In phase 1 the VLAN of a device is **derived from its subnet** and labelled so. Real VLAN data
@@ -215,7 +217,8 @@ purpose) and a fingerprint: the IP and MAC of its gateway.
 ### 8.1 Identity
 
 1. A known MAC means the same device, whatever its IP is.
-2. Without a MAC, the device is identified by its IP and marked **identity uncertain**.
+2. Without a MAC, the host is taken for the device that had its IP last, and is marked **identity
+   uncertain**. If that device was seen under its own MAC in the same scan, the host is a new device.
 3. If such a device later shows a MAC, the app links the two records when that MAC is new; if the MAC
    already belongs to another device, that device wins and the uncertain record is kept as history.
 4. If several addresses answer with the gateway's MAC (proxy ARP), that MAC is ignored for all of them
@@ -247,7 +250,8 @@ fixed IP. After the first scan of a site, many devices can be selected and appro
 | Another MAC on any other address | Information (normal with DHCP) |
 
 A finding stays open until the user marks it as handled. The same finding for the same device does
-not appear twice while it is open.
+not appear twice while it is open. Approving or refusing a device also handles its finding "new unknown
+device"; a device that is no longer *not allowed* loses that finding too.
 
 ## 9. Comparing scans
 
@@ -312,10 +316,10 @@ State is always shown by colour **and** text.
   `finding`, `setting`.
 - `PRAGMA user_version` holds the schema version. The file is copied before every migration.
 - Results are written in batches during the scan. A scan found *running* at the next start is marked
-  *interrupted* and treated like a stopped one.
+  *interrupted* and treated like a stopped one; the devices it found are kept.
 - Scans older than 365 days are removed (adjustable, can be off). Devices and open findings are kept.
 - Phase 1 stores no passwords. They come with customer profiles (phase 1b) and SNMP (phase 3).
-- `device_fact` holds each identified value with its source, confidence and time. Values typed by the
+- `device_fact` (added with identification) holds each identified value with its source, confidence and time. Values typed by the
   user are stored apart from it, so a scan cannot overwrite them.
 - No telemetry. The app contacts only the addresses the user scans or tests, the local multicast
   groups of mDNS, SSDP and WS-Discovery, and the DNS server configured in Windows.

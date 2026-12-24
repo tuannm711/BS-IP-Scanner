@@ -47,6 +47,13 @@
 - **Fix:** two ARP attempts, and 256 workers instead of 128, so discovery still takes about 8 s for a /24.
 - **Lesson:** compare every real scan with a second source, here the neighbour table of Windows.
 
+## L-08: a gateway MAC address is not always unique
+
+- **Problem:** found in review. Redundant routers use MAC addresses from a standard (VRRP, HSRP, GLBP), so
+  the networks of two customers can have the same one, and their devices would have been mixed.
+- **Fix:** `Mac::is_virtual_router`; such an address never confirms a site.
+- **Lesson:** ask of every "unique" value who assigns it.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
