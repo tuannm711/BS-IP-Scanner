@@ -1,0 +1,222 @@
+//! A made-up network for trying the app and for pictures. Only in debug builds, and only when
+//! `BSIP_DEMO` is set. Names and addresses are invented; nothing is sent anywhere.
+
+use crate::i18n::now;
+use crate::network::Network;
+use bsip_core::device::{Details, State};
+use bsip_core::mac::Mac;
+use bsip_core::net::Adapter;
+use bsip_core::probe::{Names, PingReply, Prober};
+use bsip_core::scan::Host;
+use bsip_core::site::{Range, Site, Vlan};
+use bsip_core::store::{Status, Store};
+use bsip_core::target::{parse_targets, COMMON_PORTS};
+use std::io;
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::time::Duration;
+
+const GATEWAY: &str = "00:1D:AA:4F:12:08";
+
+/// Last part of the address, MAC, name, open ports.
+type Entry = (u8, &'static str, &'static str, &'static [u16]);
+
+const KNOWN: [Entry; 13] = [
+    (1, GATEWAY, "GW-VIGOR", &[22, 53, 80, 443]),
+    (2, "00:1B:54:10:20:30", "SW-TANG-1", &[22, 80, 443]),
+    (10, "00:15:5D:01:0A:10", "SRV-FILE01", &[135, 139, 445, 3389]),
+    (15, "00:11:32:5A:77:01", "NAS-BACKUP", &[21, 22, 80, 139, 443, 445]),
+    (21, "3C:52:82:11:22:01", "PC-KETOAN-01", &[135, 139, 445]),
+    (22, "3C:52:82:11:22:02", "PC-KETOAN-02", &[135, 139, 445]),
+    (24, "3C:52:82:11:22:09", "LAPTOP-GIAMDOC", &[445]),
+    (34, "44:19:B6:0A:7C:31", "CAM-CONG", &[80, 443, 554, 8000]),
+    (50, "3C:D9:2B:44:55:66", "IN-KETOAN", &[80, 443, 631, 9100]),
+    (63, "78:8A:20:0B:0C:0D", "AP-TANG-2", &[22]),
+    (109, "24:0A:C4:99:88:77", "ESP-CU-BAO-VE", &[80]),
+    (120, "8C:79:F5:01:02:03", "TV-PHONG-HOP", &[8080, 8443]),
+    (142, "3C:52:82:11:22:30", "PC-KHO-02", &[135, 139, 445]),
+];
+const NEW: [Entry; 3] = [
+    (77, "D6:3A:91:0C:5E:22", "", &[]),
+    (88, "5C:A6:E6:21:9B:40", "TL-WA1201", &[22, 80, 443]),
+    (96, "24:0A:C4:3F:91:A2", "ESP_3F91A2", &[80]),
+];
+/// Offline today.
+const OFF: [u8; 2] = [24, 109];
+
+fn ip(n: u8) -> Ipv4Addr {
+    Ipv4Addr::new(192, 168, 1, n)
+}
+
+/// Ordinary computers that fill the map.
+fn filler(n: u8) -> bool {
+    !KNOWN.iter().chain(&NEW).any(|e| e.0 == n) && n > 2 && n < 250 && (n % 5 < 2 && n % 7 != 3)
+}
+
+fn host_at(n: u8) -> Option<Host> {
+    let entry = KNOWN.iter().chain(&NEW).find(|e| e.0 == n);
+    let (mac, name, ports) = match entry {
+        Some((_, mac, name, ports)) => (mac.parse().ok()?, name.to_string(), ports.to_vec()),
+        None if filler(n) => {
+            (Mac([0x3C, 0x52, 0x82, 0x20, 0, n]), format!("PC-{n:03}"), vec![135, 445])
+        }
+        None => return None,
+    };
+    let names = Names { dns: Some(name).filter(|n| !n.is_empty()), ..Names::default() };
+    let ping = Some(PingReply { rtt_ms: u32::from(n % 4) + 1, ttl: 64 });
+    Some(Host { ip: ip(n), mac: Some(mac), arp: true, ping, tcp: None, open_ports: ports, names })
+}
+
+fn is_online(n: u8) -> bool {
+    !OFF.contains(&n) && host_at(n).is_some()
+}
+
+pub struct Demo {
+    /// The computer is at another place than the site that is open.
+    pub elsewhere: bool,
+    /// Answers at once, for tests.
+    pub quick: bool,
+}
+
+impl Demo {
+    fn wait(&self, ms: u64) {
+        if !self.quick {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
+}
+
+impl Network for Demo {
+    fn adapters(&self) -> io::Result<Vec<Adapter>> {
+        Ok(vec![Adapter {
+            name: "Ethernet".into(),
+            ip: ip(37),
+            prefix: 24,
+            mac: Some(Mac([0x3C, 0x52, 0x82, 0x20, 0, 37])),
+            gateway: Some(ip(1)),
+            dns: vec![ip(1)],
+        }])
+    }
+
+    fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {
+        Ok(Box::new(Demo { elsewhere: self.elsewhere, quick: self.quick }))
+    }
+}
+
+impl Prober for Demo {
+    fn is_on_link(&self, ip: Ipv4Addr) -> bool {
+        ip.octets()[..3] == [192, 168, 1]
+    }
+
+    fn arp(&self, ip: Ipv4Addr) -> Option<Mac> {
+        let n = ip.octets()[3];
+        if n == 1 && self.elsewhere {
+            return "D4:CA:6D:80:3E:55".parse().ok();
+        }
+        self.wait(u64::from(n) * 9 + 50);
+        host_at(n).filter(|_| self.is_on_link(ip) && is_online(n))?.mac
+    }
+
+    fn ping(&self, ip: Ipv4Addr, _: Duration) -> Option<PingReply> {
+        host_at(ip.octets()[3]).filter(|_| self.is_on_link(ip) && is_online(ip.octets()[3]))?.ping
+    }
+
+    fn connects(&self, ip: Ipv4Addr, port: u16, _: Duration) -> bool {
+        self.wait(60);
+        host_at(ip.octets()[3]).is_some_and(|h| h.open_ports.contains(&port))
+    }
+
+    fn names(&self, ip: Ipv4Addr, _: Duration) -> Names {
+        self.wait(400);
+        host_at(ip.octets()[3]).map(|h| h.names).unwrap_or_default()
+    }
+}
+
+/// `BSIP_DEMO=1` opens a filled office, `new` an empty app, `elsewhere` the wrong place.
+pub fn from_env(folder: &Path) -> Option<Demo> {
+    let kind = std::env::var("BSIP_DEMO").ok()?;
+    let path = folder.join("bs-ip-scanner.db");
+    if kind != "new" && !path.exists() {
+        fill(&path).expect("the demonstration can be saved");
+    }
+    Some(Demo { elsewhere: kind == "elsewhere", quick: false })
+}
+
+fn fill(path: &Path) -> bsip_core::store::Result<()> {
+    let mut store = Store::open(path)?;
+    let range = |include: &str, exclude: &str| Range {
+        include: include.into(),
+        exclude: exclude.into(),
+    };
+    let vlan = |number, name: &str, subnet: &str, purpose: &str| Vlan {
+        number,
+        name: name.into(),
+        subnet: subnet.into(),
+        purpose: purpose.into(),
+    };
+    let office = store.save_site(&Site {
+        name: "Văn phòng chính".into(),
+        notes: "Tầng 1 đến tầng 3, tủ mạng ở phòng kỹ thuật".into(),
+        gateway_ip: Some(ip(1)),
+        gateway_mac: GATEWAY.parse().ok(),
+        ranges: vec![range("192.168.1.0/24", "")],
+        vlans: vec![
+            vlan(1, "Văn phòng", "192.168.1.0/24", "Máy tính, máy in, máy chủ"),
+            vlan(20, "Kho", "192.168.20.0/24", "Máy quét mã vạch, máy tính kho"),
+            vlan(30, "Camera", "192.168.30.0/24", "Camera và đầu ghi"),
+            vlan(40, "Khách", "192.168.40.0/24", "Wi-Fi cho khách"),
+        ],
+        ..Site::default()
+    })?;
+    store.save_site(&Site {
+        name: "Chi nhánh Đà Nẵng".into(),
+        gateway_ip: Some(ip(1)),
+        gateway_mac: "D4:CA:6D:80:3E:55".parse().ok(),
+        ranges: vec![range("192.168.1.0/24", "")],
+        ..Site::default()
+    })?;
+    store.save_site(&Site {
+        name: "Kho Bình Dương".into(),
+        gateway_ip: Some([10, 10, 0, 1].into()),
+        gateway_mac: "18:FD:74:0A:0B:0C".parse().ok(),
+        ranges: vec![range("10.10.0.0/22", "10.10.3.200-10.10.3.210")],
+        ..Site::default()
+    })?;
+
+    let targets = parse_targets("192.168.1.0/24", "").expect("a valid range");
+    let scan = |store: &mut Store, hosts: Vec<Host>, time| {
+        let id = store.begin_scan(office, &targets, &COMMON_PORTS, time)?;
+        store.save_hosts(id, &hosts)?;
+        store.finish_scan(id, Status::Complete, time + 31)
+    };
+    let day = 86_400;
+    let all = |take: &dyn Fn(u8) -> bool| -> Vec<Host> {
+        (1..255).filter(|n| take(*n)).filter_map(host_at).collect()
+    };
+    let is_new = |n: u8| NEW.iter().any(|e| e.0 == n);
+    scan(&mut store, all(&|n| !is_new(n)), now() - 10 * day)?;
+    let devices = store.devices(office)?;
+    let id = |n: u8| devices.iter().find(|d| d.ip == ip(n)).map_or(0, |d| d.id);
+    let approved = devices.iter().map(|d| d.id).filter(|d| *d != id(109)).collect::<Vec<_>>();
+    store.set_state(&approved, State::Approved, now() - 10 * day)?;
+    store.set_state(&[id(109)], State::NotAllowed, now() - 10 * day)?;
+    store.save_details(
+        id(34),
+        &Details {
+            name: "CAM-CONG".into(),
+            owner: "Tổ bảo vệ".into(),
+            location: "Cổng chính, trụ bên trái".into(),
+            notes: "Lắp tháng 3/2025, nguồn PoE".into(),
+            allowed_vlans: vec![1, 30],
+            fixed_ip: Some(ip(34)),
+        },
+    )?;
+    let only_store = Details { allowed_vlans: vec![20], ..Details::default() };
+    store.save_details(id(142), &only_store)?;
+    scan(&mut store, all(&|n| n == 24 || n == 109 || is_online(n) && !is_new(n)), now() - 5 * day)?;
+    for f in store.open_findings(office)? {
+        store.handle_finding(f.id, "đã rút nguồn, chờ thu hồi", now() - 5 * day)?;
+    }
+    scan(&mut store, all(&is_online), now() - 600)?;
+    Ok(())
+}

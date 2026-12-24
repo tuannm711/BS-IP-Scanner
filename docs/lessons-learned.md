@@ -54,6 +54,21 @@
 - **Fix:** `Mac::is_virtual_router`; such an address never confirms a site.
 - **Lesson:** ask of every "unique" value who assigns it.
 
+## L-09: egui already makes disabled controls pale
+
+- **Problem:** our button also made its colours pale when disabled. Both together made "Save" and
+  "Open web page" invisible, and nothing in the code or the tests looked wrong.
+- **Fix:** a control paints its normal colours; egui fades them.
+- **Lesson:** look at a picture of every state, also the disabled one.
+
+## L-10: something half typed belongs to one site
+
+- **Problem:** found while reading the code. A site that was being edited stayed in memory when another
+  one was opened, so it could have been lost or saved in the wrong place.
+- **Fix:** opening a site clears everything that belongs to the one before, and the user must save or
+  discard first.
+- **Lesson:** for every change of site ask what is still in memory from the last one.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
