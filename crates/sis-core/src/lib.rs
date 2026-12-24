@@ -2,9 +2,12 @@
 
 pub mod dns;
 pub mod mac;
+pub mod net;
 pub mod netbios;
 pub mod oui;
 pub mod probe;
 pub mod scan;
 pub mod target;
 pub mod text;
+#[cfg(windows)]
+pub mod win;
