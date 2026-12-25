@@ -261,6 +261,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the internet"]
+    fn the_real_file_is_fetched() {
+        let folder = Folder::new("real");
+        let shop = crate::update::GitHub;
+        let about = ask(&shop).unwrap();
+        fetch(&shop, &folder.0, &StopFlag::default(), |_| {}).unwrap();
+        let known = load(&shop, &folder.0).unwrap();
+        assert_eq!(known.date, about.date);
+        assert!(known.has("openssh") && known.has("hikvision"));
+    }
+
+    #[test]
     fn the_newest_file_is_fetched_and_an_older_one_refused() {
         let folder = Folder::new("fetch");
         let shelf = Shelf::new(&folder.0);
