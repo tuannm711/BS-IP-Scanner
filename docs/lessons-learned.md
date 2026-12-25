@@ -330,6 +330,16 @@
 - **Fix:** the test asserts the number of rows before it measures.
 - **Lesson:** before a time is believed, check that the work was done.
 
+## L-46: a program taken for the device, and a maker that the table left out
+
+- **Problem:** a NAS of Synology was shown as Ubiquiti, because the program UniFi Network runs on it. Two Wi-Fi access
+  points showed only "Linux" in the table, while the details beside it named the maker.
+- **Cause:** the title of a web page counted more than the hardware address, also when it names a program that runs
+  anywhere. The cell of the table chose the system instead of the maker when the model was not known.
+- **Fix:** such programs are marked `!` in `rules.txt`; the cell always starts with the maker.
+- **Lesson:** before a rule names a maker from a web page, ask whether the page can run on the hardware of someone
+  else. After a real scan, compare every line with the real devices, not only the one that was reported.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
