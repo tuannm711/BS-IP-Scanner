@@ -114,7 +114,10 @@ pub fn internet(stop: &StopFlag, tell: &dyn Fn(Progress)) -> Result<Speed, Troub
             match one() {
                 Ok(()) => {}
                 Err(WebError::Status(status)) => {
-                    *fault.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+                    // The other connections would go on alone, and the line would look slow.
+                    if !meter.end(Times::REAL) {
+                        *fault.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+                    }
                     return;
                 }
                 Err(_) => return,
@@ -140,8 +143,8 @@ pub fn internet(stop: &StopFlag, tell: &dyn Fn(Progress)) -> Result<Speed, Troub
     let status = *fault.lock().unwrap_or_else(|e| e.into_inner());
     match speed {
         _ if stop.is_set() => Err(Trouble::Stopped),
-        Some(speed) => Ok(speed),
-        None => Err(status.map_or(Trouble::NoAnswer, Trouble::Refused)),
+        Some(speed) if status.is_none() => Ok(speed),
+        _ => Err(status.map_or(Trouble::NoAnswer, Trouble::Refused)),
     }
 }
 
@@ -167,6 +170,11 @@ fn write_name(stream: &mut TcpStream, name: &str) -> io::Result<()> {
     let short: String = name.chars().take(40).collect();
     stream.write_all(&[short.len() as u8])?;
     stream.write_all(short.as_bytes())
+}
+
+/// Nothing came within the time limit of a read.
+fn is_late(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
 }
 
 fn read_name(stream: &mut TcpStream) -> io::Result<String> {
@@ -346,9 +354,21 @@ impl Guests<'_> {
         write_name(stream, self.name)?;
         let partner = Partner { ip: from, name: read_name(stream)? };
         (self.tell)(HostNews::Came(partner.clone()));
-        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-        let mut numbers = [0; 12];
-        stream.read_exact(&mut numbers)?;
+        stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+        let (mut numbers, mut have, start) = ([0; 12], 0, Instant::now());
+        // In small steps, so that a stop is heard also when the other computer is gone.
+        while have < numbers.len() {
+            match stream.read(&mut numbers[have..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => have += n,
+                Err(e) if is_late(&e) => {
+                    if self.is_over() || start.elapsed() > Duration::from_secs(60) {
+                        return Err(e);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
         let number = |at: usize| {
             let bytes = [numbers[at], numbers[at + 1], numbers[at + 2], numbers[at + 3]];
             Some(f32::from_be_bytes(bytes)).filter(|n| n.is_finite() && *n >= 0.0)
@@ -498,6 +518,25 @@ mod tests {
         }
         assert_eq!(thread.join().unwrap().unwrap_err(), Trouble::WrongCode);
         assert!(matches!(enter(to, &code, TALK), Err(Trouble::NoAnswer)));
+    }
+
+    #[test]
+    fn a_stop_is_heard_while_the_other_one_is_silent() {
+        let (host, to, code) = host();
+        let stop = StopFlag::default();
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            host.run(Duration::from_secs(60), "HOST", &stopped, &|_| {})
+        });
+        let mut talk = enter(to, &code, TALK).unwrap();
+        read_name(&mut talk).unwrap();
+        write_name(&mut talk, "GUEST").unwrap();
+        // It stays connected and says nothing more.
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        stop.stop();
+        assert_eq!(thread.join().unwrap().unwrap_err(), Trouble::Stopped);
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
     }
 
     #[test]

@@ -15,6 +15,14 @@ $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$PWD\dist\BSI
 if ($text.Contains("\$env:USERNAME\")) { throw 'The exe names the user who built it.' }
 Get-FileHash dist\BSIPScanner.exe | Format-List
 
+# The licences of what is inside go with the exe.
+$fresh = Join-Path ([IO.Path]::GetTempPath()) "bsip-licences-$PID.txt"
+& $PSScriptRoot\make-licences.ps1 -Out $fresh
+$is_same = (Get-FileHash $fresh).Hash -eq (Get-FileHash THIRD-PARTY.txt).Hash
+Remove-Item $fresh
+if (-not $is_same) { throw 'THIRD-PARTY.txt is old: run scripts\make-licences.ps1 and commit it.' }
+Copy-Item THIRD-PARTY.txt dist\THIRD-PARTY.txt -Force
+
 # The text that names the version, the size and the hash, and its signature. The app installs
 # nothing without them.
 $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
@@ -26,4 +34,4 @@ $signature = Get-Signature $about
 if (-not $signature) { return }
 [IO.File]::WriteAllText("$PWD\dist\BSIPScanner.txt", $about)
 [IO.File]::WriteAllText("$PWD\dist\BSIPScanner.sig", $signature)
-"Signed version $version. A release on GitHub needs the tag v$version and the three files in dist."
+"Signed version $version. A release on GitHub needs the tag v$version, the text docs\releases\$version.md, and BSIPScanner.exe, .txt, .sig and THIRD-PARTY.txt of dist."

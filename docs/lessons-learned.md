@@ -315,6 +315,21 @@
   output of `scripts/release.ps1` as well.
 - The folder of an older demonstration showed old numbers. Use a new folder when the made-up data changed.
 
+## L-44: failures that looked like results
+
+- **Problem:** a speed measurement that the server cut short counted as a slow line, and a DHCP question that could
+  not be sent counted as "nobody answered".
+- **Cause:** `unwrap_or_default()` and "some speed is a speed" threw the reason away.
+- **Fix:** too little data is an error with its reason, and a question that was not sent counts as blocked.
+- **Lesson:** a measurement has three ends: a value, nothing there, and not measured. Keep them apart up to the screen.
+
+## L-45: a measurement of the wrong thing
+
+- **Problem:** the table with 5,000 devices was very quick, because only 98 rows were in it.
+- **Cause:** the devices had been added to another site.
+- **Fix:** the test asserts the number of rows before it measures.
+- **Lesson:** before a time is believed, check that the work was done.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

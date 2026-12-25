@@ -68,6 +68,7 @@ impl Times {
 pub struct Meter<'a> {
     bytes: AtomicU64,
     over: AtomicBool,
+    start: Instant,
     stop: &'a StopFlag,
     /// It ends when so much was moved, for very fast lines.
     most: u64,
@@ -81,6 +82,13 @@ impl Meter<'_> {
             self.over.store(true, Ordering::Relaxed);
         }
         !self.is_over()
+    }
+
+    /// Ends this direction for all connections, because the other side wants no more. What was
+    /// moved until then counts. False when that is too little to tell the speed.
+    pub fn end(&self, times: Times) -> bool {
+        let is_new = !self.over.swap(true, Ordering::Relaxed);
+        !is_new || self.start.elapsed() >= times.warm * 2
     }
 
     pub fn is_over(&self) -> bool {
@@ -103,7 +111,8 @@ pub fn fill(
     lane: &(dyn Fn(&Meter) + Sync),
     mut tell: impl FnMut(f32, f32),
 ) -> Option<f32> {
-    let meter = Meter { bytes: AtomicU64::new(0), over: AtomicBool::new(false), stop, most };
+    let (bytes, over) = (AtomicU64::new(0), AtomicBool::new(false));
+    let meter = Meter { bytes, over, start: Instant::now(), stop, most };
     let bytes = || meter.bytes.load(Ordering::Relaxed);
     std::thread::scope(|scope| {
         let all: Vec<_> = (0..lanes).map(|_| scope.spawn(|| lane(&meter))).collect();
@@ -222,6 +231,29 @@ mod tests {
         assert_eq!(fill(2, times, u64::MAX, &stop, &nothing, |_, _| {}), None);
         let much = |meter: &Meter| while meter.add(1_000) {};
         assert!(fill(2, Times::REAL, 1_000_000, &stop, &much, |_, _| {}).is_some());
+    }
+
+    #[test]
+    fn a_refusal_ends_all_connections_and_tells_whether_it_was_enough() {
+        let times = Times { warm: Duration::from_millis(100), all: Duration::from_secs(20) };
+        for (after, enough) in [(20, false), (400, true)] {
+            let told = std::sync::Mutex::new(vec![]);
+            let first = AtomicBool::new(true);
+            let lane = |meter: &Meter| {
+                let is_first = first.swap(false, Ordering::Relaxed);
+                let start = Instant::now();
+                while meter.add(1_000) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    if is_first && start.elapsed() >= Duration::from_millis(after) {
+                        told.lock().unwrap().push(meter.end(times));
+                    }
+                }
+            };
+            let start = Instant::now();
+            assert!(fill(3, times, u64::MAX, &StopFlag::default(), &lane, |_, _| {}).is_some());
+            assert!(start.elapsed() < Duration::from_secs(10));
+            assert_eq!(*told.lock().unwrap(), [enough]);
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ It needs a public repository: a private one answers "not found" without a login.
 
 Three files: `BSIPScanner.exe`, `BSIPScanner.txt` and `BSIPScanner.sig`. The text has the version, the size and
 the SHA-256 of the exe, one per line. The signature is ECDSA P-256 over this text. `scripts/release.ps1`
-makes all three.
+makes all three. `THIRD-PARTY.txt` with the licences of what is inside goes with them; the app does not read it.
 
 The private key is made by the owner with `scripts/new-update-key.ps1`, stays on their computer, encrypted by
 Windows, and is never in the repository. The script also writes a copy with a password for a safe place: without
