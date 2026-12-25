@@ -1,1 +1,2 @@
-*.tsv text eol=lf
+* text=auto eol=lf
+*.a binary

@@ -1,0 +1,421 @@
+// What a clue means. A new product needs a line here and no code.
+//
+// where | text | open ports | type | maker | model | system | at most | samples
+//
+// - where: one or more fields, see `Field` in src/identify/mod.rs.
+// - text: compared as a whole, capital letters do not matter. `*` is anything and what follows it
+//   starts a word, `#` is a digit. `<...>` marks a part that `$1` repeats; inside it `*` is the
+//   rest of the word and `**` the rest of the phrase.
+// - open ports: one of them must be open; empty when it does not matter.
+// - type: router switch ap firewall computer server phone printer camera nas tv ipphone smart vm
+//   other, or `!` for a text that says nothing about the device.
+// - at most: `likely` or `guess` when the rule is less sure than the field.
+// - samples: texts the rule must read, separated by ` ~ `; after `=>` the model it must find.
+//   They are written after public documentation, not recorded from devices of a customer.
+//
+// The first line that fits a clue counts, so special lines stand above general ones.
+
+// ---- Texts of programs, not of the device ----
+upnp.maker | Plex* | | ! | | | | | Plex, Inc.
+upnp.maker | MiniUPnP* | | ! | | | | | MiniUPnP
+upnp.maker | Microsoft* | | ! | | | | | Microsoft Corporation
+upnp.maker | Justin Maggard | | ! | | | | | Justin Maggard
+upnp.maker | Linux* | | ! | | | | | Linux UPnP IGD Project
+upnp.maker | OpenWrt* | | ! | | | OpenWrt | | OpenWrt
+upnp.model | Plex* | | ! | | | | | Plex Media Server
+upnp.model | MiniUPnP* | | ! | | | | | MiniUPnPd
+upnp.model | Windows Media Player* | | ! | | | | | Windows Media Player Sharing
+upnp.model | Windows Media Connect* | | ! | | | | | Windows Media Connect Compatible (MiniDLNA)
+upnp.model | *Internet Gateway Device* | | ! | | | | | Internet Gateway Device
+upnp.model | Router | | ! | | | | | Router
+upnp.model | Wireless Router | | ! | | | | | Wireless Router
+upnp.model | Linux* | | ! | | | | | Linux
+upnp.model | OpenWrt* | | ! | | | | | OpenWrt router
+upnp.model | MediaRenderer | | ! | | | | | MediaRenderer
+mdns.model | Xserve | | ! | | | | | Xserve
+mdns.model | RackMac* | | ! | | | | | RackMac
+mdns.model | MacSamba | | ! | | | | | MacSamba
+mdns.model | TimeCapsule* | | ! | | | | | TimeCapsule6,106
+
+// ---- What the device calls itself in a field made for it ----
+upnp.type | *InternetGatewayDevice* | | router | | | | | urn:schemas-upnp-org:device:InternetGatewayDevice:1
+upnp.type | *WLANAccessPointDevice* | | ap | | | | | urn:schemas-upnp-org:device:WLANAccessPointDevice:1
+upnp.type | *MediaRenderer* | | tv | | | | likely | urn:schemas-upnp-org:device:MediaRenderer:1
+upnp.type | *dial-multiscreen* | | tv | | | | likely | urn:dial-multiscreen-org:device:dial:1
+upnp.type | *RemoteControlReceiver* | | tv | | | | | urn:samsung.com:device:RemoteControlReceiver:1
+upnp.type | *ZonePlayer* | | tv | | | | | urn:schemas-upnp-org:device:ZonePlayer:1
+upnp.type | *Printer* | | printer | | | | | urn:schemas-upnp-org:device:Printer:1
+upnp.type | *DigitalSecurityCamera* | | camera | | | | | urn:schemas-upnp-org:device:DigitalSecurityCamera:1
+wsd.type | *NetworkVideoTransmitter* | | camera | | | | | dn:NetworkVideoTransmitter tds:Device
+wsd.type | *PrintDeviceType* | | printer | | | | | wsdp:Device wprt:PrintDeviceType
+wsd.type | *ScanDeviceType* | | printer | | | | | wsdp:Device wscn:ScanDeviceType
+wsd.type | *Computer* | | computer | | | | | wsdp:Device pub:Computer
+ipp.model | * | | printer | | | | | HP LaserJet M404dn
+onvif.name | HIKVISION* | | camera | Hikvision | | | | HIKVISION DS-2CD2143G2-I
+onvif.name | Dahua* | | camera | Dahua | | | | Dahua
+onvif.name | UNIVIEW* | | camera | Uniview | | | | UNIVIEW
+onvif.name | AXIS* | | camera | Axis | | | | AXIS M3045-V
+onvif.name | * | | camera | | | | | IPCAM
+mdns.category | 17 | | camera | | | | | 17
+mdns.category | 18 | | camera | | | | | 18
+mdns.category | 31 | | tv | | | | | 31
+mdns.category | 1 | | | | | | | 1
+mdns.category | * | | smart | | | | | 5 ~ 7
+mdns.model | iPhone* | | phone | Apple | | | | iPhone14,2
+mdns.model | iPad* | | phone | Apple | | | | iPad13,4
+mdns.model | AppleTV* | | tv | Apple | | | | AppleTV11,1
+mdns.model | AudioAccessory* | | tv | Apple | | | | AudioAccessory5,1
+mdns.model | AirPort* | | router | Apple | | | | AirPort7,120
+mdns.model | MacBook* | | computer | Apple | | macOS | | MacBookPro18,1
+mdns.model | iMac* | | computer | Apple | | macOS | | iMac21,1
+mdns.model | Mac#* | | computer | Apple | | macOS | | Mac14,3
+mdns.model | Macmini* | | computer | Apple | | macOS | | Macmini9,1
+mdns.model | MacPro* | | computer | Apple | | macOS | | MacPro7,1
+mdns.model | Chromecast* | | tv | Google | | | | Chromecast Ultra
+mdns.model | Google Home* | | smart | Google | | | | Google Home Mini
+mdns.model | Nest* | | smart | Google | | | | Nest Audio
+
+// ---- Windows: the build in which the network code was made ----
+smb.version | 6.1.* | | computer | | | Windows 7 or Server 2008 R2 | | 6.1.7601
+smb.version | 6.2.9200 | | computer | | | Windows 8 or Server 2012 | | 6.2.9200
+smb.version | 6.3.9600 | | computer | | | Windows 8.1 or Server 2012 R2 | | 6.3.9600
+smb.version | 10.0.14393 | | computer | | | Windows 10 1607 or Server 2016 | | 10.0.14393
+smb.version | 10.0.17763 | | computer | | | Windows 10 1809 or Server 2019 | | 10.0.17763
+smb.version | 10.0.18362 | | computer | | | Windows 10 1903 or 1909 | | 10.0.18362
+smb.version | 10.0.19041 | | computer | | | Windows 10 2004 to 22H2 | | 10.0.19041
+smb.version | 10.0.20348 | | server | | | Windows Server 2022 | | 10.0.20348
+smb.version | 10.0.22000 | | computer | | | Windows 11 21H2 | | 10.0.22000
+smb.version | 10.0.22621 | | computer | | | Windows 11 22H2 or 23H2 | | 10.0.22621
+smb.version | 10.0.25398 | | server | | | Windows Server 23H2 | | 10.0.25398
+smb.version | 10.0.26100 | | computer | | | Windows 11 24H2, 25H2 or Server 2025 | | 10.0.26100
+smb.version | 10.0.1<#*> | | computer | | | Windows 10 (build 1$1) | | 10.0.15063
+smb.version | 10.0.<#*> | | computer | | | Windows 11 or Server (build $1) | | 10.0.28000
+smb.version | <#*> | | computer | | | Windows ($1) | | 6.0.6002
+
+// ---- Routers, switches, Wi-Fi ----
+web.title name | *VigorSwitch <**>* | | switch | DrayTek | VigorSwitch $1 | | | VigorSwitch G2280x => VigorSwitch G2280x
+web.title name | *VigorAP <**>* | | ap | DrayTek | VigorAP $1 | | | VigorAP 903 => VigorAP 903
+web.title | *Vigor Login Page* | | router | DrayTek | | DrayOS | | Vigor Login Page
+web.title web.realm name | *<Vigor#*>* | | router | DrayTek | $1 | DrayOS | | Vigor2927 => Vigor2927
+web.title web.realm name | *<Vigor #*>* | | router | DrayTek | $1 | DrayOS | | DrayTek Vigor 2927ax => Vigor 2927ax
+web.title | *RouterOS* | | router | MikroTik | | RouterOS | | RouterOS router configuration page
+ssh | SSH-*-ROSSSH* | | router | MikroTik | | RouterOS | | SSH-2.0-ROSSSH
+name | MikroTik* | | router | MikroTik | | RouterOS | | MikroTik
+upnp.model name web.title | *<UAP-*>* | | ap | Ubiquiti | $1 | | | UAP-AC-LR => UAP-AC-LR
+upnp.model name | <U#-*> | | ap | Ubiquiti | $1 | | | U6-Lite => U6-Lite
+name | <USW-*> | | switch | Ubiquiti | $1 | | | USW-24-PoE => USW-24-PoE
+upnp.model name | <UDM*> | | router | Ubiquiti | $1 | | | UDM-Pro => UDM-Pro
+web.title | *airOS* | | ap | Ubiquiti | | airOS | | airOS
+web.title | *EdgeSwitch* | | switch | Ubiquiti | EdgeSwitch | | | EdgeSwitch => EdgeSwitch
+web.title | *EdgeOS* | | router | Ubiquiti | | EdgeOS | | EdgeOS
+web.title | *UniFi* | | | Ubiquiti | | | | UniFi OS ~ UniFi Network
+web.title web.realm name | *<TL-WA#*>* | | ap | TP-Link | $1 | | | TL-WA1201 => TL-WA1201
+web.title web.realm name | *<TL-WR#*>* | | router | TP-Link | $1 | | | TP-LINK Wireless N Router TL-WR841N => TL-WR841N
+web.title web.realm name | *<TL-S#*>* | | switch | TP-Link | $1 | | | TL-S5428E => TL-S5428E
+web.title web.realm name | *<TL-SG#*>* | | switch | TP-Link | $1 | | | TL-SG108E => TL-SG108E
+web.title web.realm name | *<TL-SL#*>* | | switch | TP-Link | $1 | | | TL-SL2428 => TL-SL2428
+web.title web.realm name | *<TL-R#*>* | | router | TP-Link | $1 | | | TL-R600VPN => TL-R600VPN
+web.title name | *<Archer *>* | | router | TP-Link | $1 | | | Archer AX55 => Archer AX55 ~ TP-Link Archer 7 => Archer 7
+web.title name | *<EAP#*>* | | ap | TP-Link | $1 | | | EAP245 => EAP245
+web.title | *TP-LINK* | | | TP-Link | | | | TP-LINK
+web.title | *Omada* | | | TP-Link | | | | Omada Controller
+web.title web.realm name | *<CBS###*>* | | switch | Cisco | $1 | | | CBS350-24P => CBS350-24P
+web.title web.realm name | *<SG###*>* | | switch | Cisco | $1 | | | SG350-28 28-Port Gigabit Managed Switch => SG350-28
+web.title web.realm name | *<SF###*>* | | switch | Cisco | $1 | | | SF300-24 => SF300-24
+web.title name | *<WS-C####*>* | | switch | Cisco | $1 | Cisco IOS | | WS-C2960X-24TS-L => WS-C2960X-24TS-L
+web.title | *Cisco*IP Phone* | | ipphone | Cisco | | | | Cisco Systems, Inc. IP Phone CP-7841
+web.title | *Cisco*Wireless Controller* | | ap | Cisco | | | guess | Cisco Wireless Controller
+web.realm | level*15* | | switch | Cisco | | Cisco IOS | guess | level_15_access
+web.server | cisco-IOS* | | switch | Cisco | | Cisco IOS | guess | cisco-IOS
+ssh | SSH-*-Cisco-* | | switch | Cisco | | Cisco IOS | guess | SSH-2.0-Cisco-1.25
+web.title | *Cisco* | | | Cisco | | | | Cisco Business Dashboard
+web.title | *Aruba*Instant On* | | | HPE Aruba | | | | Aruba Instant On
+web.title | *Aruba*Instant* | | ap | HPE Aruba | | | | Aruba Instant
+web.title | *Aruba*<####*>*Switch* | | switch | HPE Aruba | $1 | | | Aruba 2530-24G Switch => 2530-24G
+web.title | *ArubaOS* | | | HPE Aruba | | ArubaOS | | ArubaOS-CX
+web.title | *Aruba* | | | HPE Aruba | | | | Aruba Networks
+web.server | eHTTP* | | switch | HPE Aruba | | | | eHTTP v2.0
+web.title | *ProCurve* | | switch | HPE Aruba | | | | HP ProCurve Switch 2510G-24
+web.title name | *<RG-AP*>* | | ap | Ruijie | $1 | | | RG-AP820-L => RG-AP820-L
+web.title name | *<RG-RAP*>* | | ap | Ruijie | $1 | | | RG-RAP2200 => RG-RAP2200
+web.title name | *<RG-S#*>* | | switch | Ruijie | $1 | | | RG-S2910-24GT => RG-S2910-24GT
+web.title name | *<RG-NBS*>* | | switch | Ruijie | $1 | | | RG-NBS3100-24GT4SFP => RG-NBS3100-24GT4SFP
+web.title name | *<RG-ES*>* | | switch | Ruijie | $1 | | | RG-ES209GC-P => RG-ES209GC-P
+web.title name | *<RG-E*>* | | router | Ruijie | $1 | | | RG-EG105G-V2 => RG-EG105G-V2 ~ RG-EW1200 => RG-EW1200
+web.title | *Ruijie* | | | Ruijie | | | | Ruijie Networks
+web.title | *Reyee* | | | Ruijie | | | | Reyee
+web.title | *OpenWrt* | | router | | | OpenWrt | | OpenWrt - LuCI
+web.title | *LuCI* | | router | | | OpenWrt | | LuCI - Lua Configuration Interface
+web.title web.realm | *<RT-A*>* | | router | ASUS | $1 | | | ASUS Wireless Router RT-AX58U => RT-AX58U
+web.realm | NETGEAR <*> | | router | NETGEAR | $1 | | | NETGEAR R7000 => R7000
+web.title | *NETGEAR <GS###*>* | | switch | NETGEAR | $1 | | | NETGEAR GS308E => GS308E
+web.title | *NETGEAR* | | | NETGEAR | | | | NETGEAR
+web.title web.realm | *<DIR-#*>* | | router | D-Link | $1 | | | D-LINK DIR-842 => DIR-842
+web.title | *<DGS-#*>* | | switch | D-Link | $1 | | | DGS-1210-28 => DGS-1210-28
+web.title web.realm | *<DAP-#*>* | | ap | D-Link | $1 | | | DAP-2610 => DAP-2610
+web.title | *D-LINK* | | | D-Link | | | | D-LINK
+web.title | *Tenda* | | router | Tenda | | | guess | Tenda Web Master
+web.title | *MERCUSYS* | | router | Mercusys | | | guess | MERCUSYS
+web.title | *Meraki* | | | Cisco Meraki | | | | Meraki Dashboard
+
+// ---- Firewalls ----
+web.title web.server | *FortiSwitch* | | switch | Fortinet | | FortiSwitchOS | | FortiSwitch
+web.title | *<FortiGate**>* | | firewall | Fortinet | $1 | FortiOS | | FortiGate - Login => FortiGate ~ FortiGate-60F => FortiGate-60F
+web.title | *Forti* | | firewall | Fortinet | | | guess | FortiOS
+web.server | xxxxxxxx-xxxxx | | firewall | Fortinet | | FortiOS | | xxxxxxxx-xxxxx
+ssh | SSH-*-FortiSSH* | | firewall | Fortinet | | FortiOS | | SSH-2.0-FortiSSH_3.0
+web.title | *pfSense* | | firewall | | | pfSense | | pfSense - Login
+web.title | *OPNsense* | | firewall | | | OPNsense | | Login - OPNsense
+web.title | *Sophos* | | firewall | Sophos | | | | Sophos Firewall
+web.title | *SonicWall* | | firewall | SonicWall | | | | SonicWall - Authentication
+web.title | *WatchGuard* | | firewall | WatchGuard | | | | WatchGuard Fireware
+web.title | *GlobalProtect* | | firewall | Palo Alto | | PAN-OS | | GlobalProtect Portal
+
+// ---- Cameras and recorders ----
+web.server | App-webs* | | camera | Hikvision | | | | App-webs/
+web.server | DNVRS-Webs* | | camera | Hikvision | | | | DNVRS-Webs
+web.server | DVRDVS-Webs* | | camera | Hikvision | | | | DVRDVS-Webs
+web.server | Hikvision-Webs* | | camera | Hikvision | | | | Hikvision-Webs
+web.goto | /doc/page/login.asp* | | camera | Hikvision | | | | /doc/page/login.asp?_1700000000000
+web.realm name | <DS-#*> | | camera | Hikvision | $1 | | | DS-2CD2032-I => DS-2CD2032-I ~ DS-7608NI-K2 => DS-7608NI-K2
+web.realm | IP Camera* | | camera | | | | | IP Camera(C1234)
+web.title | WEB SERVICE | | camera | Dahua | | | | WEB SERVICE
+web.realm | Login to * | | camera | Dahua | | | guess | Login to 0123456789abcdef
+web.title | *<AXIS ***>* | | camera | Axis | $1 | | | AXIS M3045-V Network Camera => AXIS M3045-V Network Camera
+web.title | *Network Camera* | | camera | | | | | Network Camera
+web.title | *NVR* | | camera | | | | | NVR Login
+name | *NVR* | | camera | | | | guess | NVR-KHO
+
+// ---- Storage ----
+mdns.maker | Synology* | | nas | Synology | | DSM | | Synology
+upnp.maker | Synology* | | nas | Synology | | DSM | | Synology Inc
+web.title | *Synology* | | nas | Synology | | DSM | | Synology DiskStation - NAS-BACKUP
+web.title name | *DiskStation* | | nas | Synology | | DSM | | DiskStation
+web.title name | *RackStation* | | nas | Synology | | DSM | | RackStation
+mdns.service | _qdiscover._tcp | | nas | QNAP | | | | _qdiscover._tcp
+upnp.maker | QNAP* | | nas | QNAP | | | | QNAP Systems, Inc.
+web.title | *QNAP* | | nas | QNAP | | | | QNAP Turbo NAS
+web.title | *TrueNAS* | | nas | | | TrueNAS | | TrueNAS - 10.0.0.9
+web.title | *FreeNAS* | | nas | | | FreeNAS | | FreeNAS
+
+// ---- Printers ----
+web.server | HP HTTP Server; HP <**> - * | | printer | HP | $1 | | | HP HTTP Server; HP LaserJet Pro MFP M428fdw - W1A30A; Serial Number: X => LaserJet Pro MFP M428fdw
+web.title | *HP <**LaserJet**>* | | printer | HP | $1 | | | HP LaserJet M404dn  10.0.0.50 => LaserJet M404dn ~ HP Color LaserJet MFP M283fdw => Color LaserJet MFP M283fdw
+web.title | *HP <OfficeJet**>* | | printer | HP | $1 | | | HP OfficeJet Pro 9010 series => OfficeJet Pro 9010 series
+web.title | *HP <DesignJet**>* | | printer | HP | $1 | | | HP DesignJet T730 => DesignJet T730
+web.title | *HP <Smart Tank**>* | | printer | HP | $1 | | | HP Smart Tank 510 series => Smart Tank 510 series
+web.title | Brother <**>* | | printer | Brother | $1 | | | Brother HL-L2350DW series => HL-L2350DW series
+web.server | debut/* | | printer | Brother | | | | debut/1.30
+name | BRN############ | | printer | Brother | | | | BRN001122334455
+name | BRW* | | printer | Brother | | | | BRWA1B2C3D4E5F6
+web.server | *EPSON* | | printer | Epson | | | | EPSON_Linux UPnP/1.0 Epson UPnP SDK/1.0
+web.title | <L####*> Series | | printer | Epson | $1 | | | L3150 Series => L3150
+web.title | *Epson* | | printer | Epson | | | | Epson Web Config
+web.server | CANON HTTP Server* | | printer | Canon | | | | CANON HTTP Server
+web.title | *Remote UI* | | printer | Canon | | | | Remote UI: Login
+web.title | *Web Image Monitor* | | printer | Ricoh | | | | Web Image Monitor
+web.title | *Command Center* | | printer | Kyocera | | | | Command Center RX
+web.server | KM-MFP-http* | | printer | Kyocera | | | | KM-MFP-http/V0.0.1
+web.title | *<WorkCentre**>* | | printer | Xerox | $1 | | | XEROX WorkCentre 3345 => WorkCentre 3345
+web.title | *<VersaLink**>* | | printer | Xerox | $1 | | | VersaLink C405 => VersaLink C405
+web.title | *Lexmark <**>* | | printer | Lexmark | $1 | | | Lexmark MS415dn => MS415dn
+web.title | *<bizhub**>* | | printer | Konica Minolta | $1 | | | KONICA MINOLTA bizhub C258 => bizhub C258
+web.title | *ZTC* | | printer | Zebra | | | | ZTC GK420t
+name | NPI###### | | printer | HP | | | | NPI123456
+name | HP###### | | | HP | | | guess | HP123456
+mdns.service | _pdl-datastream._tcp | | printer | | | | | _pdl-datastream._tcp
+mdns.service | _printer._tcp | | printer | | | | guess | _printer._tcp
+mdns.service | _ipp._tcp | | printer | | | | guess | _ipp._tcp
+
+// ---- Phones on the desk ----
+web.title | *<SIP-T*>* | | ipphone | Yealink | $1 | | | Yealink SIP-T46S => SIP-T46S
+web.title | *Yealink* | | ipphone | Yealink | | | | Yealink
+web.title web.realm | *<GXP#*>* | | ipphone | Grandstream | $1 | | | Grandstream GXP1625 => GXP1625
+web.title | *Grandstream* | | ipphone | Grandstream | | | | Grandstream Device Configuration
+web.title | *Fanvil* | | ipphone | Fanvil | | | | Fanvil X3S
+web.title | *Polycom* | | ipphone | Polycom | | | | Polycom - SoundPoint IP Configuration Utility
+web.title | *3CX* | | server | | | | | 3CX Management Console
+
+// ---- Servers and computers ----
+web.title | *ESXi* | | server | VMware | | VMware ESXi | | VMware ESXi ~ Log in - VMware ESXi
+web.title | *ID_EESX_Welcome* | | server | VMware | | VMware ESXi | | " + ID_EESX_Welcome + "
+web.title | *vCenter* | | server | VMware | | | | VMware vCenter Server
+web.title | *Proxmox* | | server | | | Proxmox VE | | pve - Proxmox Virtual Environment
+web.title | *iDRAC* | | server | Dell | iDRAC | | | iDRAC9 - Login => iDRAC ~ Login - iDRAC => iDRAC
+web.title | *iLO* | | server | HPE | iLO | | | HPE iLO 5 => iLO
+web.title | *Home Assistant* | | server | | | | | Home Assistant
+web.title | *IIS Windows Server* | | server | | | Windows Server | | IIS Windows Server
+web.title | *IIS Windows* | | computer | | | Windows | | IIS Windows
+web.server | Microsoft-IIS* | | server | | | Windows | guess | Microsoft-IIS/10.0
+web.server | Microsoft-HTTPAPI* | | computer | | | Windows | guess | Microsoft-HTTPAPI/2.0
+web.server | *(Ubuntu)* | | server | | | Ubuntu Linux | guess | Apache/2.4.52 (Ubuntu)
+web.server | *(Debian)* | | server | | | Debian Linux | guess | Apache/2.4.57 (Debian)
+web.server | *(CentOS)* | | server | | | CentOS Linux | guess | Apache/2.4.6 (CentOS)
+ssh | *Windows* | | computer | | | Windows | | SSH-2.0-OpenSSH_for_Windows_9.5
+ssh | *Ubuntu* | | computer | | | Ubuntu Linux | guess | SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6
+ssh | *Raspbian* | | computer | Raspberry Pi | | Raspbian Linux | | SSH-2.0-OpenSSH_9.2p1 Raspbian-2+deb12u2
+ssh | *Debian* | | computer | | | Debian Linux | guess | SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u2
+ssh | *dropbear* | | | | | Linux | | SSH-2.0-dropbear_2022.83
+name | DESKTOP-* | | computer | | | Windows | | DESKTOP-A1B2C3D
+name | LAPTOP-* | | computer | | | Windows | | LAPTOP-A1B2C3D
+name | *MacBook* | | computer | Apple | | macOS | | Lans-MacBook-Pro
+name | raspberrypi* | | computer | Raspberry Pi | | | | raspberrypi
+
+// ---- Phones, screens, things ----
+name | *iPhone* | | phone | Apple | | iOS | | iPhone ~ Lans-iPhone
+name | *iPad* | | phone | Apple | | iPadOS | | iPad
+name | android-* | | phone | | | Android | | android-1a2b3c4d5e6f7a8b
+name | Galaxy-* | | phone | Samsung | | Android | | Galaxy-S23
+name | Redmi-* | | phone | Xiaomi | | Android | | Redmi-Note-12
+name | OPPO-* | | phone | OPPO | | Android | | OPPO-A57
+name | vivo-* | | phone | vivo | | Android | | vivo-Y22
+mdns.service | _apple-mobdev2._tcp | | phone | Apple | | | | _apple-mobdev2._tcp
+mdns.service | _androidtvremote2._tcp | | tv | | | Android TV | | _androidtvremote2._tcp
+mdns.service | _sonos._tcp | | tv | Sonos | | | | _sonos._tcp
+mdns.service | _esphomelib._tcp | | smart | Espressif | | ESPHome | | _esphomelib._tcp
+mdns.service | _shelly._tcp | | smart | Shelly | | | | _shelly._tcp
+web.title name | *Tasmota* | | smart | | | Tasmota | | Tasmota
+web.title name | *Shelly* | | smart | Shelly | | | | shellyplus1-a8032ab12345
+name | ESP_* | | smart | Espressif | | | | ESP_3F91A2
+name | ESP-* | | smart | Espressif | | | | ESP-3F91A2
+web.title | *ZKTeco* | | other | ZKTeco | | | | ZKTeco Web Server
+
+// ---- Guesses from the hardware address ----
+mac | 00:15:5D:* | | vm | Microsoft | | | | 00:15:5D:01:02:03
+mac | 52:54:00:* | | vm | QEMU | | | | 52:54:00:12:34:56
+mac.vendor | VMware* | | vm | VMware | | | | VMware, Inc.
+mac.vendor | PCS Systemtechnik* | | vm | VirtualBox | | | | PCS Systemtechnik GmbH
+mac.vendor | Xensource* | | vm | Xen | | | | Xensource, Inc.
+mac.vendor | *Hikvision* | | camera | Hikvision | | | | Hangzhou Hikvision Digital Technology Co.,Ltd.
+mac.vendor | *Dahua* | | camera | Dahua | | | | Zhejiang Dahua Technology Co., Ltd.
+mac.vendor | *Uniview* | | camera | Uniview | | | | Zhejiang Uniview Technologies Co.,Ltd.
+mac.vendor | *Ezviz* | | camera | EZVIZ | | | | Hangzhou Ezviz Software Co.,Ltd.
+mac.vendor | Axis Communications* | | camera | Axis | | | | Axis Communications AB
+mac.vendor | Vivotek* | | camera | Vivotek | | | | Vivotek, Inc.
+mac.vendor | Synology* | | nas | Synology | | | | Synology Incorporated
+mac.vendor | QNAP* | | nas | QNAP | | | | QNAP Systems, Inc.
+mac.vendor | DrayTek* | | router | DrayTek | | | | DrayTek Corp.
+mac.vendor | Routerboard* | | router | MikroTik | | | | Routerboard.com
+mac.vendor | Ubiquiti* | | ap | Ubiquiti | | | | Ubiquiti Inc
+mac.vendor | Fortinet* | | firewall | Fortinet | | | | Fortinet, Inc.
+mac.vendor | Palo Alto Networks* | | firewall | Palo Alto | | | | Palo Alto Networks
+mac.vendor | SonicWall* | | firewall | SonicWall | | | | SonicWall
+mac.vendor | WatchGuard Tech* | | firewall | WatchGuard | | | | WatchGuard Technologies, Inc.
+mac.vendor | Sophos* | | firewall | Sophos | | | | Sophos Ltd
+mac.vendor | Check Point* | | firewall | Check Point | | | | Check Point Software Technologies
+mac.vendor | Brother* | | printer | Brother | | | | Brother Industries, LTD.
+mac.vendor | *Epson* | | printer | Epson | | | | Seiko Epson Corporation
+mac.vendor | CANON* | | printer | Canon | | | | CANON INC.
+mac.vendor | Kyocera Corp* | | printer | Kyocera | | | | KYOCERA CORPORATION
+mac.vendor | Xerox* | | printer | Xerox | | | | XEROX CORPORATION
+mac.vendor | Konica Minolta* | | printer | Konica Minolta | | | | KONICA MINOLTA HOLDINGS, INC.
+mac.vendor | Lexmark* | | printer | Lexmark | | | | LEXMARK INTERNATIONAL, INC.
+mac.vendor | Zebra Tech* | | printer | Zebra | | | | Zebra Technologies Inc.
+mac.vendor | Oki Electric* | | printer | OKI | | | | Oki Electric Industry Co., Ltd.
+mac.vendor | Yealink* | | ipphone | Yealink | | | | YEALINK(XIAMEN) NETWORK TECHNOLOGY CO.,LTD.
+mac.vendor | Grandstream* | | ipphone | Grandstream | | | | Grandstream Networks, Inc.
+mac.vendor | snom* | | ipphone | Snom | | | | snom technology GmbH
+mac.vendor | Polycom* | | ipphone | Polycom | | | | Polycom
+mac.vendor | Espressif* | | smart | Espressif | | | | Espressif Inc.
+mac.vendor | Tuya* | | smart | Tuya | | | | Tuya Smart Inc.
+mac.vendor | Shelly* | | smart | Shelly | | | | Shelly Europe LTD
+mac.vendor | Roku* | | tv | Roku | | | | Roku, Inc
+mac.vendor | Sonos, * | | tv | Sonos | | | | Sonos, Inc.
+mac.vendor | Hisense Visual* | | tv | Hisense | | | | HISENSE VISUAL TECHNOLOGY CO.,LTD
+mac.vendor | TCL King* | | tv | TCL | | | | TCL King Electrical Appliances(Huizhou)Co.,Ltd
+mac.vendor | Raspberry Pi* | | computer | Raspberry Pi | | | | Raspberry Pi Trading Ltd
+mac.random | yes | | phone | | | | | yes
+gateway | yes | | router | | | | | yes
+
+// ---- Guesses from open ports ----
+port | 9100 | | printer | | | | | 9100
+port | 554 | | camera | | | | | 554
+port | 135 | | computer | | | Windows | | 135
+port | 3389 | | computer | | | | | 3389
+port | 5060 | | ipphone | | | | | 5060
+port | 1433 | | server | | | | | 1433
+port | 3306 | | server | | | | | 3306
+port | 5432 | | server | | | | | 5432
+port | 8291 | | router | MikroTik | | | | 8291
+ttl | 128 | 135 445 3389 | computer | | | Windows | | 128
+
+// ---- Short names of makers: vendor | text | name ----
+vendor | Hewlett Packard Enterprise* | HPE
+vendor | HPE Aruba* | HPE Aruba
+vendor | Aruba* | HPE Aruba
+vendor | HPE* | HPE
+vendor | Hewlett*Packard* | HP
+vendor | HP | HP
+vendor | HP *| HP
+vendor | Cisco Meraki* | Cisco Meraki
+vendor | Cisco* | Cisco
+vendor | TP-LINK* | TP-Link
+vendor | *Hikvision* | Hikvision
+vendor | *Dahua* | Dahua
+vendor | *Uniview* | Uniview
+vendor | *Ezviz* | EZVIZ
+vendor | Axis* | Axis
+vendor | DrayTek* | DrayTek
+vendor | Routerboard* | MikroTik
+vendor | MikroTik* | MikroTik
+vendor | Ubiquiti* | Ubiquiti
+vendor | Ruijie* | Ruijie
+vendor | Fortinet* | Fortinet
+vendor | Synology* | Synology
+vendor | QNAP* | QNAP
+vendor | Canon* | Canon
+vendor | Brother* | Brother
+vendor | *Epson* | Epson
+vendor | Ricoh* | Ricoh
+vendor | Kyocera* | Kyocera
+vendor | Xerox* | Xerox
+vendor | Konica Minolta* | Konica Minolta
+vendor | Lexmark* | Lexmark
+vendor | Zebra Tech* | Zebra
+vendor | Apple* | Apple
+vendor | Samsung* | Samsung
+vendor | LG Electronics* | LG
+vendor | LG | LG
+vendor | LG *| LG
+vendor | Sony* | Sony
+vendor | Microsoft* | Microsoft
+vendor | VMware* | VMware
+vendor | Espressif* | Espressif
+vendor | Tuya* | Tuya
+vendor | Huawei* | Huawei
+vendor | New H3C* | H3C
+vendor | Juniper* | Juniper
+vendor | Extreme Networks* | Extreme
+vendor | Zyxel* | Zyxel
+vendor | D-Link* | D-Link
+vendor | NETGEAR* | NETGEAR
+vendor | Tenda* | Tenda
+vendor | MERCUSYS* | Mercusys
+vendor | ASUS* | ASUS
+vendor | Dell* | Dell
+vendor | Lenovo* | Lenovo
+vendor | GIGA-BYTE* | Gigabyte
+vendor | Micro-Star* | MSI
+vendor | ASRock* | ASRock
+vendor | Intel Corp* | Intel
+vendor | Realtek* | Realtek
+vendor | NVIDIA* | NVIDIA
+vendor | Google* | Google
+vendor | Amazon Tech* | Amazon
+vendor | Xiaomi* | Xiaomi
+vendor | Sonos* | Sonos
+vendor | Roku* | Roku
+vendor | Hisense* | Hisense
+vendor | TCL* | TCL
+vendor | Signify* | Philips
+vendor | Philips* | Philips
+vendor | Yealink* | Yealink
+vendor | Grandstream* | Grandstream
+vendor | Polycom* | Polycom
+vendor | Raspberry Pi* | Raspberry Pi
+vendor | Palo Alto* | Palo Alto
+vendor | Western Digital* | Western Digital
+vendor | Toshiba* | Toshiba
+vendor | Sharp* | Sharp
+vendor | VNPT* | VNPT
+vendor | Viettel* | Viettel

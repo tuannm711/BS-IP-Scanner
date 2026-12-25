@@ -1,11 +1,11 @@
-# SmartIPScan: overall design and phase 1 specification
+# BS IP Scanner: overall design and phase 1 specification
 
 Date: 2026-12-24. Status: **approved by the owner on 2026-12-24**; so were the
 screens in Figma. Plans: `docs/superpowers/plans/`.
 
 ## 1. Purpose
 
-SmartIPScan is a Windows desktop program for the person who runs one or more internal networks. It
+BS IP Scanner is a Windows desktop program for the person who runs one or more internal networks. It
 scans addresses like the usual IP scanners, remembers every device, says which ones are known and
 which are strangers, and later reviews VLANs, security and the network design itself.
 
@@ -40,7 +40,8 @@ The stack follows Smart Rename Studio, so its lessons and build setup carry over
 | Threads and channels, no async runtime | Same model as the existing app; enough for the limits in 5.3 |
 | WinHTTP (part of Windows) | HTTP and HTTPS to device web pages; Rust TLS libraries would need a C compiler |
 | `quick-xml` | UPnP and WS-Discovery replies, pure Rust |
-| `rust_xlsxwriter`, `csv` | Export in pure Rust |
+| `rust_xlsxwriter` | Excel export in pure Rust; the app writes CSV itself |
+| `rfd` | The save dialog of Windows |
 
 **Rule for dependencies:** no crate that compiles C or C++ code, because this machine cannot build it.
 
@@ -57,14 +58,15 @@ too old.
 
 ```
 crates/
-  sis-core/   engine, no UI: targets, probes, scan, identity, findings, diff, store, export
-  sis-app/    egui app: screens, theme, background jobs
+  bsip-core/   engine, no UI: targets, probes, scan, identity, findings, diff, store, export
+  bsip-app/    egui app: screens, theme, background jobs
 ```
 
-Phase 2 adds `sis-service`, which uses the same `sis-core`. When the service is on, the app will talk
-to it instead of scanning itself, so two engines never scan at once.
+Phase 2 added the background service. It is the same exe with `--service`, not a crate of its own, and
+shares the database with the window; a lease in the database keeps two scans from running at once. See
+`2026-12-24-monitoring-design.md`.
 
-| `sis-core` module | Does | Depends on |
+| `bsip-core` module | Does | Depends on |
 |---|---|---|
 | `target` | Parses `192.168.1.0/24`, `10.0.0.5-90`, single addresses, lists and exclusions | nothing |
 | `net` | Adapters, gateway, on-link check | Windows API |
@@ -89,12 +91,13 @@ network, disk or database work.
 ### 5.1 Steps
 
 1. **Discovery.** ICMP echo (`IcmpSendEcho`, 2 attempts, 1 s) for every address, plus ARP for
-   on-link addresses. ARP finds devices that ignore ping.
+   on-link addresses, 2 attempts of about 3 s. ARP finds devices that ignore ping.
 2. **Fallback for silent hosts outside the subnet** (option, off by default): TCP connect to 80, 443,
    445, 22 and 3389.
 3. **Ports.** TCP connect to the chosen ports, on hosts found online only.
 4. **Names.** Reverse DNS, NetBIOS node status (UDP 137), unicast mDNS. All are kept; the first
-   available in that order is displayed, and a name typed by the user always wins.
+   available in that order is displayed, and a name typed by the user always wins. Names of internal
+   addresses are never asked from a public DNS server.
 5. **Vendor** from the MAC prefix.
 6. **Identification** (section 6), which fills the table last.
 
@@ -113,7 +116,7 @@ Only open ports are reported. Closed and filtered cannot be told apart reliably 
 
 | Limit | Default | Range |
 |---|---|---|
-| Discovery workers | 128 | 1–256 |
+| Discovery workers | 256 | 1–256 |
 | Port workers | 256 | 1–512 |
 | Simultaneous connections to one host | 8 | 1–32 |
 | TCP timeout | 500 ms | 100–5,000 ms |
@@ -204,6 +207,8 @@ A site has a name, notes, scan ranges with exclusions, a list of VLANs (number, 
 purpose) and a fingerprint: the IP and MAC of its gateway.
 
 - At start the app suggests the site whose gateway matches.
+- Redundant routers (VRRP, HSRP, GLBP) use standard MACs that other networks have as well. Such a MAC
+  never confirms a site; the app then asks as if the fingerprint were unknown.
 - If the selected site has a fingerprint that does not match the current gateway, the app asks before
   scanning. This keeps the devices of one customer out of another customer's list.
 - In phase 1 the VLAN of a device is **derived from its subnet** and labelled so. Real VLAN data
@@ -214,7 +219,8 @@ purpose) and a fingerprint: the IP and MAC of its gateway.
 ### 8.1 Identity
 
 1. A known MAC means the same device, whatever its IP is.
-2. Without a MAC, the device is identified by its IP and marked **identity uncertain**.
+2. Without a MAC, the host is taken for the device that had its IP last, and is marked **identity
+   uncertain**. If that device was seen under its own MAC in the same scan, the host is a new device.
 3. If such a device later shows a MAC, the app links the two records when that MAC is new; if the MAC
    already belongs to another device, that device wins and the uncertain record is kept as history.
 4. If several addresses answer with the gateway's MAC (proxy ARP), that MAC is ignored for all of them
@@ -246,7 +252,8 @@ fixed IP. After the first scan of a site, many devices can be selected and appro
 | Another MAC on any other address | Information (normal with DHCP) |
 
 A finding stays open until the user marks it as handled. The same finding for the same device does
-not appear twice while it is open.
+not appear twice while it is open. Approving or refusing a device also handles its finding "new unknown
+device"; a device that is no longer *not allowed* loses that finding too.
 
 ## 9. Comparing scans
 
@@ -279,7 +286,7 @@ The Scan screen also has an **address map**, approved with the drawings. One cel
 
 ```
 ┌───────────────┬──────────────────────────────────────────────┬──────────────────┐
-│ SmartIPScan   │ Site: Head office ▾   192.168.1.0/24   [Scan] │                  │
+│ BS IP Scanner │ Site: Head office ▾   192.168.1.0/24   [Scan] │                  │
 │               ├──────────────────────────────────────────────┤  Selected device │
 │ WORK          │ Online 87 · Unknown 3 · Not allowed 0 · 12 s  │  Name, state     │
 │ ▸ Scan        │ [All] [Unknown] [Findings]        Search…     │  Type, model, OS │
@@ -306,16 +313,16 @@ State is always shown by colour **and** text.
 
 ## 12. Data
 
-- `%LOCALAPPDATA%\SmartIPScan\smartipscan.db`, WAL mode. `SIS_DATA_DIR` overrides the folder for tests.
+- `%LOCALAPPDATA%\BS IP Scanner\bs-ip-scanner.db`, WAL mode. `BSIP_DATA_DIR` overrides the folder for tests.
 - Tables: `site`, `site_range`, `vlan`, `device`, `device_address`, `device_fact`, `scan`, `scan_host`, `scan_port`,
   `finding`, `setting`.
 - `PRAGMA user_version` holds the schema version. The file is copied before every migration.
 - Results are written in batches during the scan. A scan found *running* at the next start is marked
-  *interrupted* and treated like a stopped one.
+  *interrupted* and treated like a stopped one; the devices it found are kept.
 - Scans older than 365 days are removed (adjustable, can be off). Devices and open findings are kept.
 - Phase 1 stores no passwords. They come with customer profiles (phase 1b) and SNMP (phase 3).
-- `device_fact` holds each identified value with its source, confidence and time. Values typed by the
-  user are stored apart from it, so a scan cannot overwrite them.
+- `device_clue` (added with identification) holds what each device said, with its source; the device holds the time. Type, maker,
+  model and confidence are concluded from it when the data is read. Values typed by the user, and a type the user chose (`device.kind`), are stored apart from it, so a scan cannot overwrite them.
 - No telemetry. The app contacts only the addresses the user scans or tests, the local multicast
   groups of mDNS, SSDP and WS-Discovery, and the DNS server configured in Windows.
 
@@ -366,8 +373,8 @@ scan, detection of two devices on one IP at the same moment, installer, command 
 
 ## 16. Customer profiles (phase 1b): requirements
 
-Not part of phase 1. This records what the owner asked for on 2026-12-24 and the first decisions; the
-phase gets its own specification and screens before any code.
+Not part of phase 1. This records what the owner asked for on 2026-12-24 and the first decisions. The
+specification is `2026-12-24-customer-profiles-design.md`; where the two differ, that one counts.
 
 **Problem.** The owner installs networks for different customers. Afterwards the customers do not
 remember addresses, accounts and settings, and ask the installer. A profile keeps them ready.
