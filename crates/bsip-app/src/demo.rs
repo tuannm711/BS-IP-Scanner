@@ -24,6 +24,7 @@ use bsip_core::monitor::track::{Answer, Event};
 use bsip_core::monitor::{Goal, Hours, Monitor};
 use bsip_core::snmp::{Login, Trouble};
 use bsip_core::store::{Beat, Files, Sample, State as Watched, Status, Store, StoreError};
+use bsip_core::win::inspect::{Manner, Outcome};
 use bsip_core::target::{parse_targets, COMMON_PORTS};
 use std::io;
 use std::net::Ipv4Addr;
@@ -245,6 +246,11 @@ impl Network for Demo {
         }
         crate::demo_gear::reading(n, false).ok_or(Trouble::Silent)
     }
+
+    fn inspect(&self, ip: Ipv4Addr, port: u16, _: Manner) -> Outcome {
+        self.wait(700);
+        crate::demo_guard::inspect(ip, port)
+    }
 }
 
 impl Prober for Demo {
@@ -335,6 +341,7 @@ pub fn from_env(folder: &Path) -> Option<Demo> {
             fill_profiles(&path).expect("the demonstration can be saved");
             fill_monitoring(&path, kind == "elsewhere").expect("the demonstration can be saved");
             crate::demo_gear::fill(&path).expect("the demonstration can be saved");
+            crate::demo_guard::fill(&path).expect("the demonstration can be saved");
         }
     }
     Some(Demo { elsewhere: kind == "elsewhere", quick: false })

@@ -75,6 +75,7 @@ pub fn turn_on(control: &dyn Control, store: Store, path: &Path) -> Switched {
         if let Err(e) = move_file(path, &to) {
             return stay(Store::open(path), Err(e));
         }
+        crate::flaws::follow(path.parent().unwrap_or(Path::new("")), &home);
         (place, store) = (to.clone(), Store::open(&to));
     }
     // The program of the icon runs even when the user hides the icon: it also shows the notices.
@@ -113,6 +114,7 @@ pub fn turn_off(control: &dyn Control, store: Store, (path, own): (&Path, &Path)
             let _ = std::fs::remove_file(home.join(file));
         }
         crate::update::move_backups(&home, own);
+        crate::flaws::follow(&home, own);
         // Only when nothing else is in it.
         let _ = std::fs::remove_dir(home);
     }

@@ -6,34 +6,45 @@ use super::place::{Finder, Place};
 use crate::i18n::{local_seconds, set_english, tr};
 use crate::network::{connections, Connection, Network};
 use crate::infra::short_port;
+use crate::checking::{self, Order};
+use crate::flaws;
 use crate::reading;
 use crate::run::{identities, known, run_scan, End, Finish, Step};
 use crate::settings::Settings;
+use crate::shield;
 use crate::trf;
+use crate::update::Shop;
 use crate::words::{self, tells_address, Fact, Spot, Who};
 use bsip_core::findings;
 use bsip_core::mac::Mac;
 use bsip_core::monitor::incident::{incidents, Kind as Lasting, What};
 use bsip_core::monitor::notice::{is_quiet, Kind};
-use bsip_core::monitor::schedule::{minute, How, Schedule};
+use bsip_core::monitor::schedule::{minute, How, Repeat, Schedule};
 use bsip_core::monitor::track::{Answer, Event, Limits, Track};
 use bsip_core::monitor::{Goal, Monitor, Watch};
 use bsip_core::probe::Prober;
 use bsip_core::scan::{Phase, StopFlag};
 use bsip_core::site::Site;
-use bsip_core::store::{Beat, Notice, Sample, State, Store, StoreError, Way};
+use bsip_core::security::known::Known;
+use bsip_core::store::{Beat, Notice, Sample, State, Status, Store, StoreError, Way};
 use bsip_core::target::{is_internal, parse_targets};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Seconds between two looks at the network this computer is in.
 const LOOK_EVERY: i64 = 15;
+/// After so long without an answer the computer may have slept, and be anywhere now.
+const LOOK_OLD: i64 = 45;
 const BEAT_EVERY: i64 = 10;
 const CLEAN_EVERY: i64 = 86_400;
+/// Certificates come to their end, and somebody may bring a newer file of weaknesses.
+const JUDGE_EVERY: i64 = 3_600;
+const FILE_EVERY: i64 = 60;
 /// So many targets are asked at the same time.
 const TOGETHER: usize = 64;
 const PING: Duration = Duration::from_secs(1);
@@ -62,6 +73,10 @@ pub struct Outside {
     pub post: Arc<dyn Post>,
     /// Decrypts the token of the bot.
     pub reveal: fn(&str) -> Option<zeroize::Zeroizing<String>>,
+    /// Has the key of the file of known weaknesses.
+    pub shop: Arc<dyn Shop>,
+    /// Where that file is.
+    pub folder: PathBuf,
 }
 
 /// One question of a round.
@@ -81,6 +96,17 @@ enum Done {
     Scanned(Box<Finish>),
     Read { site: i64, answers: Vec<(i64, reading::Answer)> },
     Sent(Vec<(i64, Result<(), SendError>)>),
+    /// What one device told in a check of the security.
+    Told { site: i64, answer: checking::Answer },
+    Checked { devices: usize },
+}
+
+/// A check of the security.
+struct Check {
+    id: i64,
+    site: i64,
+    stop: StopFlag,
+    claimed: i64,
 }
 
 struct Scan {
@@ -101,6 +127,8 @@ struct Plan {
     devices: HashMap<i64, (Ipv4Addr, Option<Mac>)>,
     /// When the switches were read last, by whomever. None when nobody is to be read.
     last_reading: Option<i64>,
+    /// The security is not checked for a time that was before this one.
+    checked: i64,
 }
 
 pub struct Service {
@@ -121,6 +149,8 @@ pub struct Service {
     place: Option<Place>,
     looking: bool,
     next_look: i64,
+    /// When the last answer came.
+    looked: i64,
     asking: bool,
     next_round: i64,
     tracks: HashMap<i64, Track>,
@@ -128,6 +158,12 @@ pub struct Service {
     /// Switches are being read.
     reading: Option<StopFlag>,
     next_reading: i64,
+    check: Option<Check>,
+    known: Option<Arc<Known>>,
+    /// When the file was written that `known` comes from.
+    known_from: Option<SystemTime>,
+    next_file: i64,
+    next_judging: i64,
     sending: bool,
     next_send: i64,
     /// Something may have been kept back in the quiet hours.
@@ -160,12 +196,18 @@ impl Service {
             place: None,
             looking: false,
             next_look: 0,
+            looked: 0,
             asking: false,
             next_round: 0,
             tracks: HashMap::new(),
             scan: None,
             reading: None,
             next_reading: 0,
+            check: None,
+            known: None,
+            known_from: None,
+            next_file: 0,
+            next_judging: 0,
             sending: false,
             next_send: 0,
             held: true,
@@ -202,6 +244,10 @@ impl Service {
             // The window reads them, or the next service.
             stop.stop();
         }
+        if let Some(check) = self.check.take() {
+            check.stop.stop();
+            let _ = self.store.finish_safety(check.id, Status::Stopped, 0, now);
+        }
         if let Some(scan) = &self.scan {
             scan.stop.stop();
             while self.scan.is_some() {
@@ -220,7 +266,9 @@ impl Service {
         if now < self.last_tick {
             // Somebody set the clock back.
             (self.next_look, self.next_round, self.next_beat) = (now, now, now);
+            self.looked = 0;
             (self.next_send, self.next_clean, self.next_reading) = (now, now, now);
+            (self.next_file, self.next_judging) = (now, now);
         }
         self.last_tick = now;
         while let Ok(done) = self.rx.try_recv() {
@@ -240,6 +288,8 @@ impl Service {
             self.round(now)?;
             self.schedules(now)?;
             self.read_switches(now)?;
+            self.check(now)?;
+            self.judge_security(now)?;
             self.summary(now)?;
         }
         self.keep_scan(state, now)?;
@@ -301,6 +351,7 @@ impl Service {
         if before.map(|(site, _)| site) != Some(id) {
             self.tracks.clear();
             self.next_reading = now;
+            self.next_judging = now;
         }
         // Outages that were open when the service ended go on, and those of targets that nobody
         // watches any more end.
@@ -332,7 +383,11 @@ impl Service {
         if !over.is_empty() {
             self.store.save_round(now, monitor.every.into(), &[], &over)?;
         }
-        self.plan = Some(Plan { site, monitor, watches, schedules, devices, last_reading });
+        let last = self.store.safeties(id, 1)?.first().map_or(0, |c| c.started);
+        let from = self.store.setting(&since(id))?.and_then(|t| t.parse().ok()).unwrap_or(now);
+        let checked = last.max(from);
+        self.plan =
+            Some(Plan { site, monitor, watches, schedules, devices, last_reading, checked });
         Ok(())
     }
 
@@ -348,6 +403,7 @@ impl Service {
         match done {
             Done::Looked(all) => {
                 self.looking = false;
+                self.looked = now;
                 let place = self.finder.find(&self.sites, &all);
                 if self.place != Some(place) {
                     self.moved(place, now)?;
@@ -386,6 +442,25 @@ impl Service {
                 if self.plan.as_ref().is_some_and(|p| p.site.id == site) {
                     self.tell_switches(&new, now)?;
                 }
+            }
+            Done::Told { site, answer } => {
+                checking::keep(&mut self.store, site, answer, Order::default().topics, now)?;
+            }
+            Done::Checked { devices } => {
+                let Some(check) = self.check.take() else { return Ok(()) };
+                self.store.release_scan()?;
+                let stopped = check.stop.is_set();
+                let status = if stopped { Status::Stopped } else { Status::Complete };
+                self.store.finish_safety(check.id, status, devices, now)?;
+                let text = match stopped {
+                    true => tr("Kiểm tra bảo mật dừng giữa chừng", "Security check stopped"),
+                    false => tr("Kiểm tra bảo mật xong", "Security check complete"),
+                };
+                self.log.write(&trf!("{}: {} thiết bị.", "{}: {} devices.", text, devices));
+                self.store.bump()?;
+                self.open(self.plan.as_ref().map(|p| p.site.id), now)?;
+                self.next_judging = now + JUDGE_EVERY;
+                self.settle(check.site, now)?;
             }
             Done::Sent(all) => {
                 self.sending = false;
@@ -454,10 +529,14 @@ impl Service {
         Ok(())
     }
 
+    fn has_looked(&self, now: i64) -> bool {
+        now - self.looked <= LOOK_OLD
+    }
+
     /// Between two looks the computer can be taken to another network, where nothing may be asked.
     fn is_still_there(&mut self, now: i64) -> bool {
         let adapters = self.outside.network.adapters().unwrap_or_default();
-        let there = self.finder.is_still_there(&adapters);
+        let there = self.has_looked(now) && self.finder.is_still_there(&adapters);
         if !there {
             self.next_look = now;
         }
@@ -773,7 +852,8 @@ impl Service {
     /// Starts the scan that is due, or the one the user asked for.
     fn schedules(&mut self, now: i64) -> Result<(), StoreError> {
         let Some(plan) = &self.plan else { return Ok(()) };
-        if self.scan.is_some() {
+        // A wish that is taken too early would be lost.
+        if self.scan.is_some() || self.check.is_some() || !self.has_looked(now) {
             return Ok(());
         }
         if self.store.take_wanted_scan()? {
@@ -868,13 +948,100 @@ impl Service {
         Ok(())
     }
 
+    /// Asks all services what they are, when the user wants it and it is time.
+    fn check(&mut self, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.monitor.safety) else { return Ok(()) };
+        if self.scan.is_some() || self.check.is_some() {
+            return Ok(());
+        }
+        let repeat = Repeat::Weekly { day: plan.monitor.safety_day, at: plan.monitor.safety_at };
+        let site = plan.site.id;
+        if !repeat.is_due(local_seconds(plan.checked), local_seconds(now))
+            || !self.is_still_there(now)
+            || !self.store.claim_scan(now)?
+        {
+            return Ok(());
+        }
+        let order = Order::default();
+        let jobs = checking::jobs(&self.store, site, None, order)?;
+        let (id, stop) = (self.store.begin_safety(site, now)?, StopFlag::default());
+        self.check = Some(Check { id, site, stop: stop.clone(), claimed: now });
+        if let Some(plan) = &mut self.plan {
+            plan.checked = now;
+        }
+        self.log.write(tr("Bắt đầu kiểm tra bảo mật.", "Checking the security."));
+        let (network, tx) = (self.outside.network.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let mut devices = 0;
+            checking::ask(network.as_ref(), &jobs, order, &stop, |_, answer| {
+                if let Some(answer) = answer {
+                    devices += 1;
+                    let _ = tx.send(Done::Told { site, answer });
+                }
+            });
+            let _ = tx.send(Done::Checked { devices });
+        });
+        Ok(())
+    }
+
+    /// Opens a new file of weaknesses, and looks from time to time whether something came to its
+    /// end. Nobody is asked for that.
+    fn judge_security(&mut self, now: i64) -> Result<(), StoreError> {
+        if now >= self.next_file {
+            self.next_file = now + FILE_EVERY;
+            let place = flaws::place(&self.outside.folder);
+            let written = std::fs::metadata(place).and_then(|m| m.modified()).ok();
+            if written != self.known_from {
+                self.known_from = written;
+                self.known = flaws::load(self.outside.shop.as_ref(), &self.outside.folder);
+                self.next_judging = now;
+            }
+        }
+        if now < self.next_judging || self.check.is_some() {
+            return Ok(());
+        }
+        self.next_judging = now + JUDGE_EVERY;
+        match self.plan.as_ref().map(|p| p.site.id) {
+            Some(site) => self.settle(site, now),
+            None => Ok(()),
+        }
+    }
+
+    /// Works out what is dangerous now, and tells what is new.
+    fn settle(&mut self, site: i64, now: i64) -> Result<(), StoreError> {
+        let known = self.known.clone().filter(|_| self.settings.flaws_compare);
+        let new = shield::settle(&mut self.store, site, known.as_deref(), now)?;
+        if new.is_empty() {
+            return Ok(());
+        }
+        self.store.bump()?;
+        if self.plan.as_ref().is_none_or(|p| p.site.id != site) {
+            return Ok(());
+        }
+        for kind in Kind::ALL.into_iter().filter(|k| k.is_of_security()) {
+            let these = || new.iter().filter(|f| Kind::of(f.kind) == Some(kind));
+            let ids: Vec<i64> = these().map(|f| f.device).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let spot = |(f, who): (&findings::Finding, Who)| Spot {
+                who,
+                port: f.place.clone(),
+                detail: f.detail.clone(),
+            };
+            let spots = these().zip(self.who(&ids, true)?).map(spot).collect();
+            self.tell(kind, Fact::Dangers(kind, spots), now)?;
+        }
+        Ok(())
+    }
+
     /// One notice for everything of a kind that the switches told.
     fn tell_switches(
         &mut self,
         new: &[findings::Finding],
         now: i64,
     ) -> Result<(), StoreError> {
-        for kind in Kind::ALL {
+        for kind in Kind::ALL.into_iter().filter(|k| k.is_of_switches()) {
             let these = || new.iter().filter(|f| Kind::of(f.kind) == Some(kind));
             let ids: Vec<i64> = these().map(|f| f.device).collect();
             if ids.is_empty() {
@@ -901,6 +1068,15 @@ impl Service {
     fn keep_scan(&mut self, state: State, now: i64) -> Result<(), StoreError> {
         if let Some(stop) = self.reading.as_ref().filter(|_| state != State::Running) {
             stop.stop();
+        }
+        if let Some(check) = &mut self.check {
+            if state != State::Running {
+                check.stop.stop();
+            }
+            if now - check.claimed >= BEAT_EVERY {
+                check.claimed = now;
+                self.store.claim_scan(now)?;
+            }
         }
         let Some(scan) = &mut self.scan else { return Ok(()) };
         if state != State::Running {
@@ -1014,6 +1190,12 @@ impl Service {
     }
 }
 
+/// The setting that says since when a site has the schedule for its security that it has now. An
+/// earlier time of the schedule was never missed.
+pub fn since(site: i64) -> String {
+    format!("safety_since_{site}")
+}
+
 /// When the quiet hours that are just over began.
 fn quiet_start(m: &Monitor, now: i64) -> i64 {
     let local = local_seconds(now);
@@ -1072,6 +1254,7 @@ fn ask(prober: &dyn Prober, q: &Question) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bsip_core::win::inspect::{Manner, Outcome};
     use bsip_core::device::State as Known;
     use bsip_core::monitor::schedule::Repeat;
     use bsip_core::monitor::Hours;
@@ -1106,6 +1289,9 @@ mod tests {
         /// What the switch at `.2` tells, and how often it was asked.
         switch: Option<Reading>,
         readings: usize,
+        /// Whose telnet is open, and how many ports were asked.
+        telnet: Vec<Ipv4Addr>,
+        inspected: usize,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<World>>);
@@ -1136,6 +1322,15 @@ mod tests {
             let mut w = self.world();
             w.readings += 1;
             w.switch.clone().ok_or(Trouble::Silent)
+        }
+        fn inspect(&self, ip: Ipv4Addr, port: u16, _: Manner) -> Outcome {
+            let mut w = self.world();
+            w.inspected += 1;
+            if port != 23 || !w.telnet.contains(&ip) {
+                return Outcome::Closed;
+            }
+            let kind = bsip_core::security::Kind::Telnet;
+            Outcome::Found(Box::new(bsip_core::security::Service::new(23, kind)))
         }
     }
 
@@ -1180,6 +1375,7 @@ mod tests {
         window: Store,
         site: i64,
         now: i64,
+        shop: Arc<crate::update::made_up::Shelf>,
     }
 
     impl Test {
@@ -1229,7 +1425,15 @@ mod tests {
             let watched: Vec<_> = ids[1..].iter().map(|id| (*id, Hours::Always)).collect();
             window.set_watched(site, &watched).unwrap();
             window.save_monitor(site, &Monitor { on: true, ..Monitor::default() }).unwrap();
-            let mut test = Self { folder, fake, service: None, window, site, now };
+            let mut test = Self {
+                folder,
+                fake,
+                service: None,
+                window,
+                site,
+                now,
+                shop: Arc::new(crate::update::made_up::Shelf::empty()),
+            };
             test.start();
             test
         }
@@ -1240,6 +1444,8 @@ mod tests {
             let outside = Outside {
                 network: Arc::new(self.fake.clone()),
                 post: Arc::new(self.fake.clone()),
+                shop: self.shop.clone(),
+                folder: self.folder.clone(),
                 reveal: |text| (text == "sealed").then(|| "open sesame".to_string().into()),
             };
             let service = Service::new(store, outside, Log::new(&self.folder), self.now).unwrap();
@@ -1259,6 +1465,7 @@ mod tests {
             s.tick(now).unwrap();
             let busy = |s: &Service| {
                 s.looking || s.asking || s.sending || s.scan.is_some() || s.reading.is_some()
+                    || s.check.is_some()
             };
             while busy(s) {
                 let done = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -1456,6 +1663,43 @@ mod tests {
         t.window.save_monitor(t.site, &off).unwrap();
         t.minutes(60);
         assert_eq!(t.fake.world().readings, 2);
+    }
+
+    #[test]
+    fn the_security_is_checked_once_a_week_and_only_here() {
+        let mut t = Test::new("safety");
+        t.fake.world().telnet = vec![ip(3)];
+        t.minutes(10);
+        assert_eq!(t.fake.world().inspected, 0, "nobody turned it on");
+        // The clock says Monday noon and ten minutes.
+        let monitor = t.window.monitor(t.site).unwrap();
+        let on = Monitor { safety: true, safety_day: 0, safety_at: 12 * 60 + 15, ..monitor };
+        t.window.save_monitor(t.site, &on).unwrap();
+        t.window.set_setting(&since(t.site), &t.now.to_string()).unwrap();
+        t.minutes(4);
+        assert_eq!(t.fake.world().inspected, 0, "not yet");
+        t.minutes(2);
+        let asked = t.fake.world().inspected;
+        assert!(asked > 0);
+        let checks = t.window.safeties(t.site, 9).unwrap();
+        assert_eq!((checks.len(), checks[0].by_service), (1, true));
+        assert_eq!(t.window.services(t.site).unwrap().len(), 1);
+        assert!(!t.window.other_scans(t.now).unwrap(), "the claim is given back");
+        t.told();
+        t.minutes(60);
+        assert_eq!(t.fake.world().inspected, asked, "once is enough");
+
+        // A week later the computer is in another network.
+        t.fake.world().telnet.push(ip(4));
+        t.fake.world().gateway_mac = Some(mac(99));
+        t.now += 7 * 86_400 - 3_600;
+        t.minutes(3);
+        assert_eq!(t.fake.world().inspected, asked);
+        t.fake.world().gateway_mac = None;
+        t.minutes(3);
+        assert!(t.fake.world().inspected > asked);
+        let told = t.told();
+        assert!(told.iter().any(|x| x.contains("Telnet")), "{told:?}");
     }
 
     #[test]

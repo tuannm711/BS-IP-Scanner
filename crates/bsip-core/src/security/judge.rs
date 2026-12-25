@@ -164,8 +164,8 @@ pub struct Judged {
     pub uncompared: Vec<(i64, u16)>,
 }
 
-/// Is this a device that people manage over its web page?
-fn is_managed(kind: Option<identify::Kind>) -> bool {
+/// People change the settings of these over their web page.
+pub fn is_managed(kind: Option<identify::Kind>) -> bool {
     use identify::Kind as K;
     let managed = [
         K::Router, K::Switch, K::AccessPoint, K::Firewall, K::Printer, K::Camera, K::Nas,
@@ -182,7 +182,14 @@ fn weaknesses(s: &Subject, known: &Known, out: &mut Judged) {
         let all = service.products.iter();
         all.map(|p| (service.port, p.clone(), service.system.clone()))
     });
-    for (port, product, system) in of_services.chain(own) {
+    let all: Vec<_> = of_services.chain(own).collect();
+    let versions: BTreeSet<_> =
+        all.iter().filter(|(_, p, _)| !p.version.is_empty()).map(|(_, p, _)| p.key()).collect();
+    for (port, product, system) in all {
+        // One place that tells the version is enough.
+        if product.version.is_empty() && versions.contains(&product.key()) {
+            continue;
+        }
         // The same program at two ports has its weaknesses once.
         if !seen.insert((product.key(), product.version.clone())) {
             continue;
@@ -357,6 +364,15 @@ mod tests {
         // Without a version it is only a hint.
         let vague = judge(&[camera("")], Some(&known), 0);
         assert_eq!(vague.dangers[0].issue, Issue::Flaw);
+        // Its page tells the version, even when nobody else does.
+        let page = Service {
+            products: vec![Product::new("Hikvision", "190120")],
+            ..service(80, Kind::Web, &[Mark::ToSecure])
+        };
+        let told = Subject { services: vec![&page], ..camera("") };
+        let told = judge(&[told], Some(&known), 0);
+        assert_eq!(told.dangers.iter().map(|d| (d.issue, d.port)).collect::<Vec<_>>(),
+            [(Issue::Exploited, 80)]);
         assert!(judge(&[camera("V5 build 210628")], Some(&known), 0).dangers.is_empty());
     }
 

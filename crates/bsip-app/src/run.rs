@@ -140,8 +140,8 @@ pub fn identities(
     Ok(devices.iter().map(identity).collect())
 }
 
-/// True when an adapter that the scan uses is no longer there.
-fn is_lost(used: &[Ipv4Addr], network: &dyn Network) -> bool {
+/// True when an adapter that is used is no longer there.
+pub fn is_lost(used: &[Ipv4Addr], network: &dyn Network) -> bool {
     let now = network.adapters().unwrap_or_default();
     used.iter().any(|ip| !now.iter().any(|a| a.ip == *ip))
 }

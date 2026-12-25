@@ -152,7 +152,12 @@ impl Setup {
 
     /// Whether the site is watched at all is not part of this.
     pub fn save(&self, store: &mut Store, site: i64, now: i64) -> Result<(), StoreError> {
-        let on = store.monitor(site)?.on;
+        let before = store.monitor(site)?;
+        let on = before.on;
+        let when = |m: &Monitor| (m.safety, m.safety_day, m.safety_at);
+        if when(&before) != when(&self.monitor) {
+            store.set_setting(&crate::service::watch::since(site), &now.to_string())?;
+        }
         store.save_monitor(site, &Monitor { on, ..self.monitor.clone() })?;
         let old = store.schedules(site)?;
         for (s, _) in old.iter().filter(|(s, _)| !self.schedules.iter().any(|n| n.id == s.id)) {

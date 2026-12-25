@@ -98,13 +98,37 @@ impl Parts {
 /// The width of a text in points.
 type Measure<'a> = &'a dyn Fn(&str, Style) -> f32;
 
-struct Writer<'a> {
+/// Puts texts on pages of A4, one below the other.
+pub struct Writer<'a> {
     sheet: Sheet,
     y: f32,
     measure: Measure<'a>,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    pub fn new(name: &str, measure: Measure<'a>) -> Self {
+        let sheet = Sheet { name: name.into(), pages: vec![vec![]] };
+        Self { sheet, y: TOP, measure }
+    }
+
+    /// The title, what it is about, and the day at the right.
+    pub fn top(&mut self, title: &str, below: &str, day: &str) {
+        self.put(LEFT, TOP + 8.0, title, Style::Title, false);
+        self.put(LEFT, TOP + 30.0, below, Style::Body, true);
+        let x = RIGHT - (self.measure)(day, Style::Small);
+        self.put(x, TOP + 30.0, day, Style::Small, true);
+        self.y = TOP + 42.0;
+    }
+
+    /// Words over the whole width.
+    pub fn text(&mut self, text: &str, style: Style) {
+        for line in self.wrap(text, RIGHT - LEFT, style) {
+            self.need(LINE);
+            self.put(LEFT, self.y + LINE / 2.0, &line, style, style == Style::Small);
+            self.y += LINE;
+        }
+    }
+
     fn new_page(&mut self) {
         self.sheet.pages.push(vec![]);
         self.y = TOP;
@@ -129,7 +153,7 @@ impl Writer<'_> {
         self.sheet.pages.last_mut().into_iter().for_each(|p| p.push(Piece::Line { y }));
     }
 
-    fn head(&mut self, title: &str) {
+    pub fn head(&mut self, title: &str) {
         // Never alone at the end of a page.
         self.need(60.0);
         self.y += 5.0;
@@ -169,7 +193,7 @@ impl Writer<'_> {
         lines
     }
 
-    fn row(&mut self, name: &str, value: &str, style: Style) {
+    pub fn row(&mut self, name: &str, value: &str, style: Style) {
         if value.trim().is_empty() {
             return;
         }
@@ -193,7 +217,7 @@ impl Writer<'_> {
         self.put(middle - width / 2.0, y, text, style, grey);
     }
 
-    fn finish(mut self) -> Sheet {
+    pub fn finish(mut self) -> Sheet {
         let count = self.sheet.pages.len();
         for (i, page) in self.sheet.pages.iter_mut().enumerate() {
             let text = trf!("Trang {} trên {}", "Page {} of {}", i + 1, count);

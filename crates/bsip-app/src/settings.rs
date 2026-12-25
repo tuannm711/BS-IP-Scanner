@@ -65,6 +65,13 @@ pub struct Settings {
     pub update_notes: String,
     /// The version of the app that was here last.
     pub version: String,
+    /// Compare what devices run with the file of known weaknesses.
+    pub flaws_compare: bool,
+    /// Fetch a newer file once a week.
+    pub flaws_auto: bool,
+    /// When somebody looked for a newer one, and the day of the newest then.
+    pub flaws_checked: i64,
+    pub flaws_known: String,
     /// The site that was open last.
     pub site: i64,
 }
@@ -101,6 +108,10 @@ impl Default for Settings {
             update_later: false,
             update_notes: String::new(),
             version: String::new(),
+            flaws_compare: true,
+            flaws_auto: true,
+            flaws_checked: 0,
+            flaws_known: String::new(),
             site: 0,
         }
     }
@@ -141,6 +152,8 @@ impl Settings {
         flag("telegram_types", &mut s.telegram_types);
         flag("update_check", &mut s.update_check);
         flag("update_later", &mut s.update_later);
+        flag("flaws_compare", &mut s.flaws_compare);
+        flag("flaws_auto", &mut s.flaws_auto);
         let number = |key: &str, min: u32, max: u32, target: &mut u32| {
             if let Some(n) = read(key).and_then(|text| text.parse::<u32>().ok()) {
                 *target = n.clamp(min, max);
@@ -163,9 +176,11 @@ impl Settings {
         s.update_skip = read("update_skip").unwrap_or_default();
         s.update_notes = read("update_notes").unwrap_or_default();
         s.version = read("version").unwrap_or_default();
-        let time = read("update_checked").and_then(|text| text.parse().ok());
-        s.update_checked = time.unwrap_or_default();
-        s.site = read("site").and_then(|text| text.parse().ok()).unwrap_or_default();
+        s.flaws_known = read("flaws_known").unwrap_or_default();
+        let whole = |key: &str| read(key).and_then(|t| t.parse().ok()).unwrap_or_default();
+        s.update_checked = whole("update_checked");
+        s.flaws_checked = whole("flaws_checked");
+        s.site = whole("site");
         s
     }
 
@@ -201,6 +216,10 @@ impl Settings {
             ("update_later", flag(self.update_later)),
             ("update_notes", self.update_notes.clone()),
             ("version", self.version.clone()),
+            ("flaws_compare", flag(self.flaws_compare)),
+            ("flaws_auto", flag(self.flaws_auto)),
+            ("flaws_checked", self.flaws_checked.to_string()),
+            ("flaws_known", self.flaws_known.clone()),
             ("site", self.site.to_string()),
         ]
     }
@@ -265,6 +284,10 @@ mod tests {
             update_later: true,
             update_notes: "A\nB".into(),
             version: "0.1.0".into(),
+            flaws_compare: false,
+            flaws_auto: false,
+            flaws_checked: 1_790_000_000,
+            flaws_known: "2026-12-20".into(),
             site: 7,
         };
         let saved: HashMap<_, _> = s.save().into_iter().collect();
@@ -285,6 +308,7 @@ mod tests {
             update_skip: text(),
             update_notes: text(),
             version: text(),
+            flaws_known: text(),
             ..Settings::default()
         };
         assert_eq!(broken, expected);

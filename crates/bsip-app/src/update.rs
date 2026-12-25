@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-const REPOSITORY: &str = "tuannm711/BS-IP-Scanner";
+pub const REPOSITORY: &str = "tuannm711/BS-IP-Scanner";
 const EXE: &str = "BSIPScanner.exe";
 const ABOUT: &str = "BSIPScanner.txt";
 const SIGNATURE: &str = "BSIPScanner.sig";
@@ -191,7 +191,7 @@ impl Shop for GitHub {
 }
 
 /// 64 bytes, written as 128 digits.
-fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let text = text.trim();
     if text.len() != 2 * N || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -271,7 +271,12 @@ impl Named {
     }
 }
 
-fn small(shop: &dyn Shop, host: &str, path: &str, stop: &StopFlag) -> Result<Vec<u8>, WebError> {
+pub fn small(
+    shop: &dyn Shop,
+    host: &str,
+    path: &str,
+    stop: &StopFlag,
+) -> Result<Vec<u8>, WebError> {
     let mut all = vec![];
     shop.get(host, path, TEXT_LIMIT, stop, &mut |part| {
         all.extend_from_slice(part);
@@ -498,6 +503,8 @@ pub mod made_up {
 
     pub struct Shelf {
         pub files: Mutex<HashMap<String, Vec<u8>>>,
+        /// The owner of this page.
+        pub signer: Mutex<Signer>,
         key: [u8; 64],
         exe: PathBuf,
         /// What the new version says when it is tried.
@@ -518,8 +525,9 @@ pub mod made_up {
                 key: signer.public().expect("a key has a public part"),
                 exe,
                 says: Mutex::new(Ok(())),
+                signer: Mutex::new(signer),
             };
-            shelf.fill(&signer, "9.2.0");
+            shelf.fill("9.2.0");
             shelf
         }
 
@@ -530,15 +538,16 @@ pub mod made_up {
         /// Is not connected to the internet.
         #[cfg(test)]
         pub fn empty() -> Self {
-            let (key, exe) = ([0; 64], PathBuf::new());
-            Self { files: Mutex::default(), key, exe, says: Mutex::new(Ok(())) }
+            let signer = Signer::new().expect("Windows makes keys");
+            let (key, exe, says) = ([0; 64], PathBuf::new(), Mutex::new(Ok(())));
+            Self { files: Mutex::default(), signer: Mutex::new(signer), key, exe, says }
         }
 
-        fn fill(&self, signer: &Signer, version: &str) {
+        fn fill(&self, version: &str) {
             let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
             let digest = hex(&hash(Hash::Sha256, NEW).unwrap());
             let text = format!("{version}\n{}\n{digest}\n", NEW.len());
-            let signature = hex(&signer.sign(text.as_bytes()).unwrap());
+            let signature = hex(&self.signer.lock().unwrap().sign(text.as_bytes()).unwrap());
             let file = |name: &str| format!("/{REPOSITORY}/releases/download/v{version}/{name}");
             self.put(&file(EXE), NEW);
             self.put(&file(ABOUT), text);

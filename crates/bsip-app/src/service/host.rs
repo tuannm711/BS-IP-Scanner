@@ -100,6 +100,8 @@ fn work(home: &Path, stop: &Receiver<()>) {
         network: Arc::new(WindowsNetwork),
         post: Arc::new(Telegram),
         reveal: |sealed| secret::reveal(Purpose::Telegram, sealed),
+        shop: Arc::new(crate::update::GitHub),
+        folder: home.into(),
     };
     let service = store.and_then(|s| Service::new(s, outside, log.clone(), now()));
     match service {

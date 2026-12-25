@@ -152,10 +152,11 @@ pub enum Tile {
     Green,
     Orange,
     Lime,
+    Magenta,
 }
 
 impl Tile {
-    fn colors(self) -> (Color32, Color32) {
+    pub fn colors(self) -> (Color32, Color32) {
         let (light, dark) = match self {
             Tile::Violet => ((0xEEEAFF, 0x5B47F5), (0x262254, 0x8475F7)),
             Tile::Blue => ((0xE1EDFF, 0x2563EB), (0x1A2951, 0x5C8AF0)),
@@ -166,6 +167,7 @@ impl Tile {
             Tile::Green => ((0xDFF6E6, 0x15803D), (0x17362B, 0x4DBB74)),
             Tile::Orange => ((0xFFEBDD, 0xEA6A0C), (0x43291C, 0xF08A3C)),
             Tile::Lime => ((0xEBF7CE, 0x5F8A0B), (0x2F3A17, 0x9BC53D)),
+            Tile::Magenta => ((0xFBE6F8, 0xA8259A), (0x3D1B39, 0xF19BE6)),
         };
         let (bg, fg) = if pal().dark { dark } else { light };
         (hex(bg), hex(fg))

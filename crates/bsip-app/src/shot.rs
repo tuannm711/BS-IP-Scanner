@@ -5,6 +5,7 @@
 use crate::app::{App, Dialog, Screen};
 use crate::book::Ask;
 use crate::screens::infra;
+use bsip_core::security::judge::Issue;
 use crate::screens::monitor::asks::{Bot, Choice, Plan as Schedule};
 use crate::screens::monitor::View;
 use crate::screens::profiles::asks::{self, Question};
@@ -92,6 +93,46 @@ impl App {
                     Err(_) => infra::Shade::Speed,
                 };
             }
+            "safe" => {
+                use crate::screens::security::View;
+                let issue = Issue::from_code(value);
+                self.attempt(crate::app::Then::Shield(match value {
+                    "services" => View::Services,
+                    "certificates" => View::Certificates,
+                    "flaws" => View::Flaws,
+                    _ => issue.map_or(View::Issues, View::Issue),
+                }));
+            }
+            "accepted" => self.security_ui.accepted = true,
+            "check" => {
+                use crate::screens::security::asks::Wish;
+                let wish = Wish { allowed: true, ..Wish::default() };
+                self.dialog = Some(Dialog::Check(Box::new(wish)));
+            }
+            "checking" => {
+                self.check_security(None, Default::default());
+                self.dialog = Some(Dialog::Checking);
+            }
+            "stopcheck" => {
+                self.guarding.iter().for_each(|r| r.stop.stop());
+            }
+            "risk" => {
+                let issue = Issue::from_code(value).unwrap_or(Issue::Telnet);
+                let title = crate::issues::title(issue).to_string();
+                let risk = crate::screens::security::asks::Risk::new(issue, title);
+                self.dialog = Some(Dialog::AcceptRisk(risk));
+            }
+            "dangernote" => {
+                self.dialog = Some(Dialog::DangerNote { issue: Issue::Telnet, text: "".into() });
+            }
+            "said" => {
+                let (ip, port) = value.split_once(':').unwrap_or_default();
+                let device = self.data.devices.iter().find(|d| d.ip.to_string() == ip);
+                let (device, port) = (device.map_or(0, |d| d.id), port.parse().unwrap_or(22));
+                self.dialog = Some(Dialog::Service { device, port });
+            }
+            "flawfile" => self.open_file_dialog(),
+            "reportsafe" => self.dialog = Some(Dialog::ExportSecurity(Default::default())),
             "update" => self.check_update(true),
             "stage" => {
                 use crate::screens::update::Stage;
