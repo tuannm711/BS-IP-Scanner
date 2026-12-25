@@ -1,8 +1,7 @@
 # Open checks
 
-Checks that need the owner, a real network or another computer. All of them must be done
-before a release is more than a pre-release. The owner decided on 2026-12-25 to publish 0.1.0 as a pre-release first; the
-app does not offer pre-releases as updates.
+Checks that need the owner, a real network or another computer. They should be done
+before a release. The owner decided on 2026-12-25 to publish 0.1.0 with them open; its notes name what was not tried.
 
 | Check | How | Added |
 |---|---|---|
@@ -10,7 +9,7 @@ app does not offer pre-releases as updates.
 | Devices are recognised | Ask the owner first, then scan with "Identify devices" on. Compare type, maker, model and system with the labels; add a rule for each miss, without customer data | 2026-12-24 |
 | Web pages of old devices | A device that knows only TLS 1.0 or 1.1 must still give its title | 2026-12-24 |
 | The list agrees with another IP scanner | Scan the same range with both and explain every difference | 2026-12-24 |
-| Ping and traceroute | Ask the owner first. Ping the gateway and one outside address for a minute, trace the outside address, and compare with `ping` and `tracert` | 2026-12-24 |
+| Ping and traceroute | An outside address agrees with `ping` and `tracert` (2026-12-25, `the_real_internet_is_measured`). Still open: the gateway of an allowed site for a minute, in the window | 2026-12-24 |
 | The exe on a clean computer | Start `dist\BSIPScanner.exe` on a Windows 10 and a Windows 11 without development tools | 2026-12-24 |
 | Clipboard history | Copy a password, press Win+V: it must not be listed. After 30 seconds nothing can be pasted | 2026-12-24 |
 | A real printer | Print the handover sheet and the recovery key on A4; nothing may be cut off at the edges | 2026-12-24 |
@@ -60,7 +59,7 @@ They were only tried with 127.0.0.1 and made-up devices. Ask the owner of the ne
 | A real site | Check the devices that are on. Compare ten services, two certificates and every critical entry with the devices themselves; nothing may stop working | 2026-12-25 |
 | Fragile devices | Watch a printer and a camera during the check: the printer prints nothing, the camera keeps its picture | 2026-12-25 |
 | Another network | At another site the check refuses to start and says why | 2026-12-25 |
-| The first file of weaknesses | After the key exists: `scripts/make-flaws.ps1`, then a pre-release with the tag `data` and both files. "Cập nhật dữ liệu" must fetch it. Compare five weaknesses with nvd.nist.gov. Again about once a month | 2026-12-25 |
+| The file of weaknesses | Published on 2026-12-25; seven weaknesses agree with the lists of NIST, and the app fetches it (`the_real_file_is_fetched`). Again about once a month: `scripts/make-flaws.ps1`, then `gh release upload data --clobber` with both files | 2026-12-25 |
 | From a file | Take `BSIPFlaws.dat` on a stick to a computer without internet, "Lấy từ tệp"; one changed byte: refused | 2026-12-25 |
 | By the service | Turn the weekly check on, wait for it: the result is there, and one notice when something critical is new | 2026-12-25 |
 | The report | Print the PDF, open the Excel file, once with and once without names and addresses | 2026-12-25 |
@@ -82,12 +81,11 @@ They were only tried with 127.0.0.1 and made-up numbers. Ask the owner of the ne
 
 ## Updates
 
-0.1.0 was signed and published as a pre-release on 2026-12-25. The way from one version to the next was only tried
-with a made-up GitHub so far.
+0.1.0 was published on 2026-12-25. An exe with the version 0.0.9 fetched it from GitHub, refused it with one changed
+byte, installed it and kept its data (`the_published_version_replaces_an_older_one`). Defender found nothing in the exe.
 
 | Check | How | Added |
 |---|---|---|
-| The first update | Turn 0.1.0 into a full release, then publish a small 0.1.1 with the files from `dist` that `scripts/release.ps1` names. 0.1.0 has to find, load and install it; data and settings stay | 2026-12-25 |
+| The first update in the window | When 0.1.1 is there: 0.1.0 offers, loads and installs it by its buttons; data and settings stay | 2026-12-25 |
 | With monitoring | The same with the service on: Windows asks once, the history goes on | 2026-12-25 |
-| A damaged file | Change one byte of the exe of a draft release for testing: refused and deleted | 2026-12-25 |
-| Virus scanner | SmartScreen and Defender let the new exe start | 2026-12-25 |
+| SmartScreen | Load the exe with a browser on another computer and start it; note what Windows says | 2026-12-25 |
