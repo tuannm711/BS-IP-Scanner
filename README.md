@@ -73,6 +73,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 The designs are in `docs/superpowers/specs`, what was learned in `docs/lessons-learned.md`, and what
 still has to be checked on real networks in `docs/open-checks.md`.
 
-## Work of others
+## Licence
 
-`THIRD-PARTY.txt` has the licences of everything inside the exe; `scripts/make-licences.ps1` writes it.
+MIT, see `LICENSE`. `THIRD-PARTY.txt` has the licences of everything inside the exe; `scripts/make-licences.ps1` writes it.

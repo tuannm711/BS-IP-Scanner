@@ -1,6 +1,8 @@
 # Open checks
 
-Checks that need the owner, a real network or another computer. All of them must be done before a release.
+Checks that need the owner, a real network or another computer. All of them must be done
+before a release is more than a pre-release. The owner decided on 2026-12-25 to publish 0.1.0 as a pre-release first; the
+app does not offer pre-releases as updates.
 
 | Check | How | Added |
 |---|---|---|
