@@ -50,8 +50,8 @@ fn matches<'a>(infra: &'a Infra, text: &str) -> Vec<&'a Known> {
 
 /// One device on the way: what it is, and where the way goes in and out.
 #[derive(Debug, PartialEq)]
-struct Stop {
-    node: Node,
+pub(in crate::screens) struct Stop {
+    pub(in crate::screens) node: Node,
     enters: String,
     leaves: String,
 }
@@ -64,7 +64,7 @@ fn label(infra: &Infra, end: &End) -> String {
 }
 
 /// From the gateway to the device. The device itself comes last.
-fn way(infra: &Infra, device: i64) -> Vec<Stop> {
+pub(in crate::screens) fn way(infra: &Infra, device: i64) -> Vec<Stop> {
     let own = Node::Device(device);
     let place = infra.map.places.get(&device);
     // The gateway is where the way begins, though a switch sees it too.
@@ -138,7 +138,8 @@ impl App {
     pub(in crate::screens) fn find_place(&mut self, ui: &mut Ui, rest: Rect) {
         let p = pal();
         let infra = self.data.infra.clone();
-        let area = Rect::from_min_size(rest.min, vec2(rest.width().min(760.0), rest.height()));
+        let size = vec2(rest.width().min(760.0), rest.height());
+        let area = Rect::from_min_size(rest.min, size);
         let card = theme::card_at(ui.painter(), area);
         let mut inner = card.shrink2(vec2(20.0, 0.0)).with_min_y(card.top() + 16.0);
         let head = line(&mut inner, theme::CONTROL_H, 10.0);

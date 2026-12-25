@@ -3,13 +3,15 @@
 
 use super::log::Log;
 use super::place::{Finder, Place};
-use crate::i18n::{local_seconds, set_english, tr};
+use crate::i18n::{last_monthly, local_seconds, set_english, tr};
 use crate::network::{connections, Connection, Network};
 use crate::infra::short_port;
 use crate::checking::{self, Order};
 use crate::flaws;
+use crate::rating;
 use crate::reading;
 use crate::run::{identities, known, run_scan, End, Finish, Step};
+use crate::searching;
 use crate::settings::Settings;
 use crate::shield;
 use crate::trf;
@@ -26,6 +28,7 @@ use bsip_core::probe::Prober;
 use bsip_core::scan::{Phase, StopFlag};
 use bsip_core::site::Site;
 use bsip_core::security::known::Known;
+use bsip_core::speed::{Speed, Trouble};
 use bsip_core::store::{Beat, Notice, Sample, State, Status, Store, StoreError, Way};
 use bsip_core::target::{is_internal, parse_targets};
 use std::collections::HashMap;
@@ -45,6 +48,8 @@ const CLEAN_EVERY: i64 = 86_400;
 /// Certificates come to their end, and somebody may bring a newer file of weaknesses.
 const JUDGE_EVERY: i64 = 3_600;
 const FILE_EVERY: i64 = 60;
+/// The minute of the day at which a site is assessed once a month.
+const ASSESS_AT: u16 = 8 * 60;
 /// So many targets are asked at the same time.
 const TOGETHER: usize = 64;
 const PING: Duration = Duration::from_secs(1);
@@ -99,6 +104,9 @@ enum Done {
     /// What one device told in a check of the security.
     Told { site: i64, answer: checking::Answer },
     Checked { devices: usize },
+    /// Who hands out addresses. Nothing when the computer is not at the site any more.
+    Searched { site: i64, found: Option<searching::Found> },
+    Measured { site: i64, speed: Result<Speed, Trouble>, wireless: bool },
 }
 
 /// A check of the security.
@@ -129,6 +137,11 @@ struct Plan {
     last_reading: Option<i64>,
     /// The security is not checked for a time that was before this one.
     checked: i64,
+    /// When somebody asked last who hands out addresses.
+    searched: i64,
+    /// The same as `checked` for the assessment and for the speed of the internet.
+    assessed: i64,
+    measured: i64,
 }
 
 pub struct Service {
@@ -159,6 +172,10 @@ pub struct Service {
     reading: Option<StopFlag>,
     next_reading: i64,
     check: Option<Check>,
+    /// Somebody is asked who hands out addresses, or the internet is measured.
+    searching: Option<StopFlag>,
+    next_search: i64,
+    measuring: Option<StopFlag>,
     known: Option<Arc<Known>>,
     /// When the file was written that `known` comes from.
     known_from: Option<SystemTime>,
@@ -204,6 +221,9 @@ impl Service {
             reading: None,
             next_reading: 0,
             check: None,
+            searching: None,
+            next_search: 0,
+            measuring: None,
             known: None,
             known_from: None,
             next_file: 0,
@@ -244,6 +264,7 @@ impl Service {
             // The window reads them, or the next service.
             stop.stop();
         }
+        self.searching.iter().chain(&self.measuring).for_each(StopFlag::stop);
         if let Some(check) = self.check.take() {
             check.stop.stop();
             let _ = self.store.finish_safety(check.id, Status::Stopped, 0, now);
@@ -268,7 +289,7 @@ impl Service {
             (self.next_look, self.next_round, self.next_beat) = (now, now, now);
             self.looked = 0;
             (self.next_send, self.next_clean, self.next_reading) = (now, now, now);
-            (self.next_file, self.next_judging) = (now, now);
+            (self.next_file, self.next_judging, self.next_search) = (now, now, now);
         }
         self.last_tick = now;
         while let Ok(done) = self.rx.try_recv() {
@@ -290,6 +311,9 @@ impl Service {
             self.read_switches(now)?;
             self.check(now)?;
             self.judge_security(now)?;
+            self.search(now)?;
+            self.measure(now)?;
+            self.assess(now)?;
             self.summary(now)?;
         }
         self.keep_scan(state, now)?;
@@ -352,6 +376,7 @@ impl Service {
             self.tracks.clear();
             self.next_reading = now;
             self.next_judging = now;
+            self.next_search = now;
         }
         // Outages that were open when the service ended go on, and those of targets that nobody
         // watches any more end.
@@ -386,9 +411,34 @@ impl Service {
         let last = self.store.safeties(id, 1)?.first().map_or(0, |c| c.started);
         let from = self.store.setting(&since(id))?.and_then(|t| t.parse().ok()).unwrap_or(now);
         let checked = last.max(from);
-        self.plan =
-            Some(Plan { site, monitor, watches, schedules, devices, last_reading, checked });
+        let searched = self.store.line(id)?.searched.unwrap_or(0);
+        let last = self.store.assessments(id, 1)?.first().map_or(0, |a| a.time);
+        let assessed = last.max(self.begun(&assess_since(id), now)?);
+        let speeds = self.store.speeds(id)?;
+        let last = speeds.iter().find(|m| m.partner.is_none()).map_or(0, |m| m.time);
+        let measured = last.max(self.begun(&speed_since(id), now)?);
+        self.plan = Some(Plan {
+            site,
+            monitor,
+            watches,
+            schedules,
+            devices,
+            last_reading,
+            checked,
+            searched,
+            assessed,
+            measured,
+        });
         Ok(())
+    }
+
+    /// Since when a schedule is as it is now. The first time this is asked it begins.
+    fn begun(&self, key: &str, now: i64) -> Result<i64, StoreError> {
+        if let Some(time) = self.store.setting(key)?.and_then(|t| t.parse().ok()) {
+            return Ok(time);
+        }
+        self.store.set_setting(key, &now.to_string())?;
+        Ok(now)
     }
 
     fn look(&mut self) {
@@ -461,6 +511,27 @@ impl Service {
                 self.open(self.plan.as_ref().map(|p| p.site.id), now)?;
                 self.next_judging = now + JUDGE_EVERY;
                 self.settle(check.site, now)?;
+            }
+            Done::Searched { site, found } => {
+                self.searching = None;
+                if let Some(found) = found {
+                    self.searched(site, &found, now)?;
+                }
+            }
+            Done::Measured { site, speed, wireless } => {
+                self.measuring = None;
+                let Ok(speed) = speed else {
+                    self.log.write(tr(
+                        "Không đo được tốc độ internet.",
+                        "The speed of the internet could not be measured.",
+                    ));
+                    return Ok(());
+                };
+                let news = rating::keep_internet(&mut self.store, site, &speed, wireless, now)?;
+                self.store.bump()?;
+                if let Some(detail) = news {
+                    self.tell_site(site, Kind::SlowInternet, None, detail, now)?;
+                }
             }
             Done::Sent(all) => {
                 self.sending = false;
@@ -608,7 +679,10 @@ impl Service {
         let m = &plan.monitor;
         let limits = Limits { every: m.every.into(), fails: m.fails, slow_ms: m.slow_ms };
         let (mut samples, mut events) = (Vec::new(), Vec::new());
-        for (watch, answer) in answers {
+        // They came in any order; what is told keeps the order of the list.
+        let mut answers = answers.to_vec();
+        answers.sort_by_key(|(watch, _)| *watch);
+        for (watch, answer) in &answers {
             // Not watched any more since the question was sent.
             let Some(w) = plan.watches.iter().find(|w| w.id == *watch) else { continue };
             let track = self.tracks.entry(w.id).or_default();
@@ -1007,6 +1081,125 @@ impl Service {
         }
     }
 
+    /// Asks who hands out addresses, when it is time. The window may have asked as well.
+    fn search(&mut self, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.monitor.dhcp) else { return Ok(()) };
+        let every = i64::from(plan.monitor.dhcp_every) * 60;
+        let due = self.next_search.max(plan.searched.min(now) + every);
+        if self.searching.is_some() || now < due || !self.is_still_there(now) {
+            return Ok(());
+        }
+        self.next_search = now + every;
+        let Some(site) = self.plan.as_ref().map(|p| p.site.clone()) else { return Ok(()) };
+        let stop = StopFlag::default();
+        self.searching = Some(stop.clone());
+        let (network, tx) = (self.outside.network.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let found = searching::search(network.as_ref(), &site, &stop).ok();
+            let found = found.filter(|_| !stop.is_set());
+            let _ = tx.send(Done::Searched { site: site.id, found });
+        });
+        Ok(())
+    }
+
+    fn searched(
+        &mut self,
+        site: i64,
+        found: &searching::Found,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let Some(here) = self.plan.as_ref().filter(|p| p.site.id == site) else { return Ok(()) };
+        let here = here.site.clone();
+        let new = searching::keep(&mut self.store, &here, found, now)?;
+        let room = searching::settle_room(&mut self.store, site, now)?;
+        if let Some(plan) = &mut self.plan {
+            plan.searched = now;
+        }
+        if !new.is_empty() || room.is_some() {
+            self.store.bump()?;
+        }
+        for offer in new {
+            let gateway = offer.gateway.map(|g| g.to_string()).unwrap_or_default();
+            self.tell_site(site, Kind::DhcpServer, Some(offer.server), gateway, now)?;
+        }
+        if let Some(detail) = room {
+            self.tell_site(site, Kind::DhcpRoom, None, detail, now)?;
+        }
+        Ok(())
+    }
+
+    /// Measures the internet once a week, when the user turned that on.
+    fn measure(&mut self, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.monitor.speed) else { return Ok(()) };
+        let repeat = Repeat::Weekly { day: plan.monitor.speed_day, at: plan.monitor.speed_at };
+        let is_due = repeat.is_due(local_seconds(plan.measured), local_seconds(now));
+        let site = plan.site.id;
+        // A scan would take its share of the line.
+        let busy = self.measuring.is_some() || self.scan.is_some() || self.check.is_some();
+        if !is_due || busy || !self.is_still_there(now) {
+            return Ok(());
+        }
+        if let Some(plan) = &mut self.plan {
+            plan.measured = now;
+        }
+        // Also when it fails it is not tried again before the next week.
+        self.store.set_setting(&speed_since(site), &now.to_string())?;
+        let stop = StopFlag::default();
+        self.measuring = Some(stop.clone());
+        let (network, tx) = (self.outside.network.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let wireless = rating::is_wireless(network.as_ref());
+            let speed = network.internet(&stop, &|_| {});
+            let _ = tx.send(Done::Measured { site, speed, wireless });
+        });
+        Ok(())
+    }
+
+    /// Gives the site its score once a month, with what is known. Nobody is asked for that. A day
+    /// on which the computer was off is made up for.
+    fn assess(&mut self, now: i64) -> Result<(), StoreError> {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.monitor.assess) else { return Ok(()) };
+        if plan.assessed >= last_monthly(plan.monitor.assess_day, ASSESS_AT, now) {
+            return Ok(());
+        }
+        let site = plan.site.id;
+        if let Some(plan) = &mut self.plan {
+            plan.assessed = now;
+        }
+        self.store.set_setting(&assess_since(site), &now.to_string())?;
+        if self.store.picture(site)?.is_empty() {
+            return Ok(());
+        }
+        let known = self.known.clone().filter(|_| self.settings.flaws_compare);
+        let (before, score) = rating::assess(&mut self.store, site, None, known.as_deref(), now)?;
+        self.log.write(tr("Đã đánh giá mạng.", "The network was assessed."));
+        if let (Some(before), Some(score)) = (before, score) {
+            if before != score {
+                let detail = format!("{before}/{score}");
+                self.store.add_news(site, findings::Kind::Score, None, "", &detail, now)?;
+                self.tell_site(site, Kind::Score, None, detail, now)?;
+            }
+        }
+        self.store.bump()
+    }
+
+    /// Something about the whole site: about the device with this address, or the gateway.
+    fn tell_site(
+        &mut self,
+        site: i64,
+        kind: Kind,
+        about: Option<Ipv4Addr>,
+        detail: String,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.site.id == site) else { return Ok(()) };
+        let ip = about.or(plan.site.gateway_ip);
+        let device = plan.devices.iter().find(|(_, (own, _))| Some(*own) == ip).map(|(id, _)| *id);
+        let who = self.who(&device.into_iter().collect::<Vec<_>>(), false)?.pop();
+        let port = about.map(|ip| ip.to_string()).unwrap_or_default();
+        self.tell(kind, Fact::Site(kind, Spot { who: who.unwrap_or_default(), port, detail }), now)
+    }
+
     /// Works out what is dangerous now, and tells what is new.
     fn settle(&mut self, site: i64, now: i64) -> Result<(), StoreError> {
         let known = self.known.clone().filter(|_| self.settings.flaws_compare);
@@ -1066,8 +1259,9 @@ impl Service {
 
     /// Says that it still scans, or stops when it must not go on here.
     fn keep_scan(&mut self, state: State, now: i64) -> Result<(), StoreError> {
-        if let Some(stop) = self.reading.as_ref().filter(|_| state != State::Running) {
-            stop.stop();
+        if state != State::Running {
+            let all = [&self.reading, &self.searching, &self.measuring];
+            all.into_iter().flatten().for_each(StopFlag::stop);
         }
         if let Some(check) = &mut self.check {
             if state != State::Running {
@@ -1196,6 +1390,15 @@ pub fn since(site: i64) -> String {
     format!("safety_since_{site}")
 }
 
+/// The same for the monthly assessment, and for the weekly measurement of the internet.
+pub fn assess_since(site: i64) -> String {
+    format!("assess_since_{site}")
+}
+
+pub fn speed_since(site: i64) -> String {
+    format!("speed_since_{site}")
+}
+
 /// When the quiet hours that are just over began.
 fn quiet_start(m: &Monitor, now: i64) -> i64 {
     let local = local_seconds(now);
@@ -1261,8 +1464,10 @@ mod tests {
     use bsip_core::net::Adapter;
     use bsip_core::probe::{Names, PingReply};
     use bsip_core::infra::{Learned, Port, Reading};
+    use bsip_core::dhcp::Offer;
     use bsip_core::site::Range;
     use bsip_core::snmp::{Login, Trouble};
+    use bsip_core::speed;
     use bsip_core::store::{Owner, Status};
     use std::collections::HashSet;
     use std::io;
@@ -1292,6 +1497,12 @@ mod tests {
         /// Whose telnet is open, and how many ports were asked.
         telnet: Vec<Ipv4Addr>,
         inspected: usize,
+        /// Who hands out addresses, and how often somebody asked for that.
+        offers: Vec<Offer>,
+        searches: usize,
+        /// How fast the internet is, and how often it was measured.
+        down: f32,
+        measured: usize,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<World>>);
@@ -1311,6 +1522,8 @@ mod tests {
                 mac: Some(mac(200)),
                 gateway: Some(ip(1)),
                 dns: vec![],
+                dhcp: None,
+                wireless: false,
             };
             Ok(if self.world().cable_out { vec![] } else { vec![adapter] })
         }
@@ -1331,6 +1544,20 @@ mod tests {
             }
             let kind = bsip_core::security::Kind::Telnet;
             Outcome::Found(Box::new(bsip_core::security::Service::new(23, kind)))
+        }
+        fn offers(&self, _: &Adapter, _: &StopFlag) -> io::Result<Vec<Offer>> {
+            let mut w = self.world();
+            w.searches += 1;
+            Ok(w.offers.clone())
+        }
+        fn internet(
+            &self,
+            _: &StopFlag,
+            _: &dyn Fn(speed::Progress),
+        ) -> Result<speed::Speed, speed::Trouble> {
+            let mut w = self.world();
+            w.measured += 1;
+            Ok(speed::Speed { down: w.down, up: w.down, ..Default::default() })
         }
     }
 
@@ -1465,7 +1692,7 @@ mod tests {
             s.tick(now).unwrap();
             let busy = |s: &Service| {
                 s.looking || s.asking || s.sending || s.scan.is_some() || s.reading.is_some()
-                    || s.check.is_some()
+                    || s.check.is_some() || s.searching.is_some() || s.measuring.is_some()
             };
             while busy(s) {
                 let done = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -1700,6 +1927,100 @@ mod tests {
         assert!(t.fake.world().inspected > asked);
         let told = t.told();
         assert!(told.iter().any(|x| x.contains("Telnet")), "{told:?}");
+    }
+
+    #[test]
+    fn who_hands_out_addresses_is_asked_again_and_again() {
+        let mut t = Test::new("servers");
+        let offer = |n: u8, gateway: Ipv4Addr| Offer {
+            server: ip(n),
+            address: ip(77),
+            gateway: Some(gateway),
+            dns: vec![],
+            lease: None,
+        };
+        t.fake.world().offers = vec![offer(1, ip(1))];
+        let monitor = t.window.monitor(t.site).unwrap();
+        t.window.save_monitor(t.site, &Monitor { dhcp: false, ..monitor.clone() }).unwrap();
+        let before = t.fake.world().searches;
+        t.minutes(70);
+        assert_eq!(t.fake.world().searches, before, "it was turned off");
+        t.window.save_monitor(t.site, &Monitor { dhcp_every: 60, ..monitor }).unwrap();
+        t.fake.world().searches = 0;
+        t.minutes(3);
+        assert_eq!(t.fake.world().searches, 1);
+        assert!(t.told().is_empty(), "only the gateway");
+        t.fake.world().offers.push(offer(4, [192, 168, 0, 1].into()));
+        t.minutes(60);
+        assert_eq!(t.fake.world().searches, 2);
+        let told = t.told();
+        assert!(told.len() == 1 && told[0].contains("cấp địa chỉ"), "{told:?}");
+        t.minutes(60);
+        assert_eq!(t.fake.world().searches, 3);
+        assert!(t.told().is_empty(), "it is told once");
+        let open = |t: &Test| {
+            let all = t.window.open_findings(t.site).unwrap();
+            all.iter().filter(|f| f.finding.kind == findings::Kind::DhcpServer).count()
+        };
+        assert_eq!(open(&t), 1);
+        // Nobody asks in another network.
+        t.fake.world().gateway_mac = Some(mac(99));
+        t.minutes(120);
+        assert_eq!(t.fake.world().searches, 3);
+        t.fake.world().gateway_mac = None;
+        t.fake.world().offers.pop();
+        t.minutes(63);
+        assert!(t.fake.world().searches > 3);
+        assert_eq!(open(&t), 0, "it is gone, and so is the finding");
+    }
+
+    #[test]
+    fn the_internet_is_measured_once_a_week() {
+        let mut t = Test::new("speed");
+        t.fake.world().down = 290.0;
+        t.window.save_plan(t.site, Some(300.0), None).unwrap();
+        t.minutes(20);
+        assert_eq!(t.fake.world().measured, 0, "nobody turned it on");
+        // The clock says Monday, 12:20.
+        let monitor = t.window.monitor(t.site).unwrap();
+        let on = Monitor { speed: true, speed_day: 0, speed_at: 12 * 60 + 25, ..monitor };
+        t.window.save_monitor(t.site, &on).unwrap();
+        t.window.set_setting(&speed_since(t.site), &t.now.to_string()).unwrap();
+        t.minutes(3);
+        assert_eq!(t.fake.world().measured, 0, "not yet");
+        t.minutes(60);
+        assert_eq!(t.fake.world().measured, 1);
+        assert!(t.told().is_empty());
+        t.fake.world().down = 120.0;
+        t.now += 7 * 86_400;
+        t.minutes(3);
+        assert_eq!(t.fake.world().measured, 2);
+        let told = t.told();
+        assert!(told.iter().any(|x| x.contains("Internet chậm")), "{told:?}");
+        let speeds = t.window.speeds(t.site).unwrap();
+        assert!(speeds.len() == 2 && speeds[0].by_service, "{speeds:?}");
+    }
+
+    #[test]
+    fn the_site_is_judged_once_a_month() {
+        let mut t = Test::new("score");
+        let monitor = t.window.monitor(t.site).unwrap();
+        let day = (local_seconds(t.now).div_euclid(86_400) + 5) * 86_400 - local_seconds(t.now);
+        t.window.save_monitor(t.site, &Monitor { assess: true, dhcp: false, ..monitor }).unwrap();
+        t.window.set_setting(&assess_since(t.site), &t.now.to_string()).unwrap();
+        t.minutes(5);
+        let count = |t: &Test| t.window.assessments(t.site, 99).unwrap().len();
+        assert_eq!(count(&t), 0, "not yet");
+        t.fake.world().searches = 0;
+        // Any five weeks have one day of the month.
+        t.now += day + 30 * 86_400;
+        t.minutes(3);
+        assert_eq!(count(&t), 1);
+        assert!(t.window.assessments(t.site, 1).unwrap()[0].by_service);
+        t.minutes(30);
+        assert_eq!(count(&t), 1);
+        let asked = |w: &World| (w.inspected, w.searches, w.measured);
+        assert_eq!(asked(&t.fake.world()), (0, 0, 0), "nobody was asked");
     }
 
     #[test]

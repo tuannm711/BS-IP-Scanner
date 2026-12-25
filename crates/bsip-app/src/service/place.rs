@@ -100,6 +100,8 @@ mod tests {
             mac: Some(mac(200)),
             gateway: Some([192, 168, 1, 1].into()),
             dns: vec![],
+            dhcp: None,
+            wireless: false,
         };
         Connection { adapter, gateway_mac: gateway_mac.map(mac) }
     }

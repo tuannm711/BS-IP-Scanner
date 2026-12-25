@@ -226,6 +226,13 @@ impl Store {
                 safety: r.get("safety")?,
                 safety_day: r.get("safety_day")?,
                 safety_at: r.get("safety_at")?,
+                dhcp: r.get("dhcp")?,
+                dhcp_every: r.get("dhcp_every")?,
+                assess: r.get("assess")?,
+                assess_day: r.get("assess_day")?,
+                speed: r.get("speed")?,
+                speed_day: r.get("speed_day")?,
+                speed_at: r.get("speed_at")?,
             })
         });
         Ok(found.optional()?.unwrap_or_default().clamped())
@@ -236,7 +243,8 @@ impl Store {
         let kinds: Vec<&str> = m.kinds.iter().map(|k| k.code()).collect();
         self.db.execute(
             "INSERT OR REPLACE INTO monitor
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+             ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 site,
                 m.on,
@@ -252,7 +260,14 @@ impl Store {
                 m.gear_every,
                 m.safety,
                 m.safety_day,
-                m.safety_at
+                m.safety_at,
+                m.dhcp,
+                m.dhcp_every,
+                m.assess,
+                m.assess_day,
+                m.speed,
+                m.speed_day,
+                m.speed_at
             ],
         )?;
         Ok(())

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! BS IP Scanner, the window. The engine is in `bsip-core`.
 
+mod advice;
 mod app;
 mod attach;
 mod book;
@@ -12,6 +13,8 @@ mod demo;
 mod demo_gear;
 #[cfg(debug_assertions)]
 mod demo_guard;
+#[cfg(any(test, debug_assertions))]
+mod demo_rate;
 mod flaws;
 mod i18n;
 mod icons;
@@ -22,14 +25,17 @@ mod logo;
 mod measure;
 mod model;
 mod network;
+mod news;
 mod open;
 mod plate;
 mod png;
 mod print;
+mod rating;
 mod reading;
 mod run;
 mod save;
 mod screens;
+mod searching;
 mod service;
 mod settings;
 mod sheet;

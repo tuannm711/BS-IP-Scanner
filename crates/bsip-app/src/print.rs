@@ -5,9 +5,10 @@ use crate::wide;
 use std::io;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{GlobalFree, HWND};
+use windows_sys::Win32::Foundation::{GlobalFree, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateDCW, CreateFontW, DeleteDC, DeleteObject, GetDeviceCaps, LineTo, MoveToEx, SelectObject,
+    CreateDCW, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GetDeviceCaps,
+    LineTo, MoveToEx, SelectObject,
     SetBkMode, SetTextColor, TextOutW, DEFAULT_CHARSET, DEVMODEW, DMORIENT_LANDSCAPE,
     DMORIENT_PORTRAIT, DMPAPER_A3, DMPAPER_A4, DM_ORIENTATION, DM_PAPERSIZE, HDC,
     HORZRES, LOGPIXELSX, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH,
@@ -157,9 +158,17 @@ unsafe fn paint_page(device: HDC, page: &[Piece]) {
                 MoveToEx(device, x1, y1, null_mut());
                 LineTo(device, x2, y1);
             }
+            Piece::Area { x, y, width, height, ink } => {
+                let ((left, top), (right, bottom)) = (at(*x, *y), at(x + width, y + height));
+                let (r, g, b) = ink.rgb();
+                let color = u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
+                let brush = CreateSolidBrush(color);
+                FillRect(device, &RECT { left, top, right, bottom }, brush);
+                DeleteObject(brush);
+            }
             Piece::Text { x, y, text, style, grey } => {
                 let (face, weight) = match style {
-                    Style::Title | Style::Head => ("Segoe UI Semibold", 600),
+                    Style::Title | Style::Head | Style::Score => ("Segoe UI Semibold", 600),
                     Style::Body | Style::Small => ("Segoe UI", 400),
                     Style::Code | Style::Key => ("Consolas", 400),
                 };

@@ -277,6 +277,44 @@
 - `cisa.gov` answers scripts with 403. Its list is also on its page on GitHub; do not pretend to be a browser.
 - The notes of the user stood in the report for the customer. Ask of every exported text who will read it.
 
+## L-39: a time limit that Windows ignored
+
+- **Problem:** the test of the DHCP search never ended.
+- **Cause:** a socket made by `WSASocketW` without `WSA_FLAG_OVERLAPPED` ignores `SO_RCVTIMEO`.
+- **Fix:** the flag is set in `win/dhcp.rs`.
+- **Lesson:** test that every wait really ends, and run tests with a time limit from outside.
+
+## L-40: a commit that did not compile
+
+- **Problem:** 891ddc0 changed the database, and the window did not compile any more.
+- **Cause:** only the tests of `bsip-core` were run before the commit.
+- **Fix:** the next commit repaired it.
+- **Lesson:** L-31 again: all checks of the whole workspace before every commit, also when only one crate changed.
+
+## L-41: the name of a failed check reads like praise
+
+- **Problem:** "Ports without errors" stood below a group that had lost points because of errors.
+- **Cause:** checks are named after what is wanted, and the name was used for what is wrong.
+- **Fix:** ": not yet" follows, and a test does this with all 48 checks.
+- **Lesson:** a text that is used in two places has to be read in both.
+
+## L-42: the order of answers got into a notice
+
+- **Problem:** a test failed once in many runs: "pc-4 and pc-3" instead of "pc-3 and pc-4".
+- **Cause:** devices answer in any order, and the notice kept that order.
+- **Fix:** the answers of a round are sorted before they are judged.
+- **Lesson:** a test that fails sometimes has found something. Look at it at once, do not only run it again.
+
+## L-43: small things of phase 5
+
+- A test held the lock of the made-up network twice in one line and waited for itself. Take several numbers out of
+  one lock at once.
+- Port 47808 belongs to BACnet; the measurement between two computers uses 47908.
+- A row of the report was cut by the end of the page. Look at every page of a long document, not at the first.
+- A function that only the demonstration used gave a warning in the release build, which no check looked at. Read the
+  output of `scripts/release.ps1` as well.
+- The folder of an older demonstration showed old numbers. Use a new folder when the made-up data changed.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

@@ -27,10 +27,15 @@ pub enum Kind {
     Certificate,
     RiskyPort,
     AcceptedDue,
+    /// Somebody hands out addresses who does not belong here.
+    DhcpServer,
+    DhcpRoom,
+    SlowInternet,
+    Score,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 21] = [
         Kind::NewDevice,
         Kind::NotAllowed,
         Kind::Lost,
@@ -48,6 +53,10 @@ impl Kind {
         Kind::Certificate,
         Kind::RiskyPort,
         Kind::AcceptedDue,
+        Kind::DhcpServer,
+        Kind::DhcpRoom,
+        Kind::SlowInternet,
+        Kind::Score,
     ];
 
     /// The name in the database. Never change one.
@@ -70,6 +79,10 @@ impl Kind {
             Kind::Certificate => "certificate",
             Kind::RiskyPort => "risky_port",
             Kind::AcceptedDue => "accepted_due",
+            Kind::DhcpServer => "dhcp_server",
+            Kind::DhcpRoom => "dhcp_room",
+            Kind::SlowInternet => "slow_internet",
+            Kind::Score => "score",
         }
     }
 
@@ -99,6 +112,10 @@ impl Kind {
             findings::Kind::Certificate => Some(Kind::Certificate),
             findings::Kind::RiskyPort => Some(Kind::RiskyPort),
             findings::Kind::AcceptedDue => Some(Kind::AcceptedDue),
+            findings::Kind::DhcpServer => Some(Kind::DhcpServer),
+            findings::Kind::DhcpRoom => Some(Kind::DhcpRoom),
+            findings::Kind::SlowInternet => Some(Kind::SlowInternet),
+            findings::Kind::Score => Some(Kind::Score),
             findings::Kind::MacChanged | findings::Kind::Firmware => None,
         }
     }
@@ -107,6 +124,12 @@ impl Kind {
     pub fn is_of_security(self) -> bool {
         use Kind::{AcceptedDue, Certificate, Danger, RiskyPort};
         matches!(self, AcceptedDue | Certificate | Danger | RiskyPort)
+    }
+
+    /// Is it found by the measurements of the tools and the assessment?
+    pub fn is_of_assessment(self) -> bool {
+        use Kind::{DhcpRoom, DhcpServer, Score, SlowInternet};
+        matches!(self, DhcpRoom | DhcpServer | Score | SlowInternet)
     }
 
     /// Is it about switches, and needs them to be read?

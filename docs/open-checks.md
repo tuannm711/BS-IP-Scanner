@@ -64,6 +64,21 @@ They were only tried with 127.0.0.1 and made-up devices. Ask the owner of the ne
 | By the service | Turn the weekly check on, wait for it: the result is there, and one notice when something critical is new | 2026-12-25 |
 | The report | Print the PDF, open the Excel file, once with and once without names and addresses | 2026-12-25 |
 
+## Measurements and assessment
+
+They were only tried with 127.0.0.1 and made-up numbers. Ask the owner of the network first.
+
+| Check | How | Added |
+|---|---|---|
+| Who hands out addresses | Tools, "Cấp địa chỉ" at an allowed site: the router is listed as right within 10 s, and it reserves no new address. Repeat with the Windows firewall on, as a normal user | 2026-12-25 |
+| A second server | On a test network, plug in a Wi-Fi router by a LAN port: it is a stranger, one notice comes, and it is gone after it was unplugged | 2026-12-25 |
+| Speed of the internet | Compare with speedtest.net and the page of Cloudflare, by cable and by Wi-Fi. Note how much data it took | 2026-12-25 |
+| Two computers | The app on both, code from one to the other; Windows asks about the firewall once. Compare with `iperf3`. A wrong code three times ends it | 2026-12-25 |
+| The way over time | An outside address for an hour; compare with `mtr` or `pathping`. The computer stays quick | 2026-12-25 |
+| A real assessment | At a site with switches: read every recommendation with the owner of the network. Is it true, is the order right, can the steps be followed? | 2026-12-25 |
+| By the service | DHCP search every hour, speed once a week, assessment once a month: they come at their time, only at the site | 2026-12-25 |
+| The report | Print the PDF, open the Excel file, once with and once without addresses | 2026-12-25 |
+
 ## Updates
 
 Nothing was released yet, so the way from one version to the next was only tried with a made-up GitHub.

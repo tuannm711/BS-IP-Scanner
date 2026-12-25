@@ -139,20 +139,21 @@ fn read_body(request: &Handle, end: Instant) -> Vec<u8> {
     body
 }
 
-/// Sends a form to a server on the internet. Unlike with devices the certificate has to be right,
-/// and the proxy of this computer is used. Gives the status and the body.
-pub fn post_form(
-    host: &str,
-    path: &str,
-    form: &str,
-    timeout: Duration,
-) -> Option<(u16, Vec<u8>)> {
-    let end = Instant::now() + timeout;
-    let ms = timeout.as_millis().clamp(1, 60_000) as i32;
-    let (agent, host, path) = (wide("BS IP Scanner"), wide(host), wide(path));
-    let (verb, kind) = (wide("POST"), wide("Content-Type: application/x-www-form-urlencoded"));
-    // SAFETY: every text ends with zero and lives until the end of the function, as do the form
-    // and the handles, which are dropped in the opposite order.
+/// A request to a server on the internet. The fields are closed in this order.
+struct Open {
+    request: Handle,
+    _connection: Handle,
+    _session: Handle,
+}
+
+/// Unlike with devices the certificate has to be right, and the proxy of this computer is used.
+/// `wait` is for one step.
+fn open(host: &str, path: &str, verb: &str, wait: Duration, off: u32) -> Option<Open> {
+    let ms = wait.as_millis().clamp(1, 60_000) as i32;
+    let (agent, host, path, verb) =
+        (wide("BS IP Scanner"), wide(host), wide(path), wide(verb));
+    // SAFETY: every text ends with zero and lives until the end of the function; WinHTTP keeps
+    // copies. The handles are dropped in the opposite order.
     unsafe {
         let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
         let session = Handle::new(WinHttpOpen(agent.as_ptr(), proxy, null(), null(), 0))?;
@@ -170,21 +171,43 @@ pub fn post_form(
         let (verb, path, flags) = (verb.as_ptr(), path.as_ptr(), WINHTTP_FLAG_SECURE);
         let request = WinHttpOpenRequest(connection.0, verb, path, null(), null(), null(), flags);
         let request = Handle::new(request)?;
-        let off = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS;
-        if !request.set(WINHTTP_OPTION_DISABLE_FEATURE, off) {
-            return None;
-        }
-        let (len, data) = (form.len() as u32, form.as_ptr().cast());
-        let kind_len = kind.len() as u32 - 1;
-        if WinHttpSendRequest(request.0, kind.as_ptr(), kind_len, data, len, len, 0) == 0
-            || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0
-        {
-            return None;
-        }
-        let headers = read_headers(&request)?;
-        let status = headers.split_whitespace().nth(1)?.parse().ok()?;
-        Some((status, read_body(&request, end)))
+        let https = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        let is_set = request.set(WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | off)
+            && request.set(WINHTTP_OPTION_REDIRECT_POLICY, https);
+        is_set.then_some(Open { request, _connection: connection, _session: session })
     }
+}
+
+/// The number in "HTTP/1.1 200 OK".
+fn status(request: &Handle) -> Option<u16> {
+    read_headers(request)?.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn receive(request: &Handle) -> bool {
+    // SAFETY: the handle is open, and the second value has to be null.
+    unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) != 0 }
+}
+
+/// Sends a form to a server on the internet. Gives the status and the body.
+pub fn post_form(
+    host: &str,
+    path: &str,
+    form: &str,
+    timeout: Duration,
+) -> Option<(u16, Vec<u8>)> {
+    let end = Instant::now() + timeout;
+    let kind = wide("Content-Type: application/x-www-form-urlencoded");
+    let open = open(host, path, "POST", timeout, WINHTTP_DISABLE_REDIRECTS)?;
+    let (len, data) = (form.len() as u32, form.as_ptr().cast());
+    // SAFETY: the header and the form live until the answer is there.
+    let sent = unsafe {
+        let kind_len = kind.len() as u32 - 1;
+        WinHttpSendRequest(open.request.0, kind.as_ptr(), kind_len, data, len, len, 0)
+    };
+    if sent == 0 || !receive(&open.request) {
+        return None;
+    }
+    Some((status(&open.request)?, read_body(&open.request, end)))
 }
 
 #[derive(Debug)]
@@ -199,9 +222,8 @@ pub enum WebError {
     Io(std::io::Error),
 }
 
-/// Reads a file from the internet, over HTTPS with a certificate that is right, and gives it on
-/// in pieces. Redirects are followed as long as they stay with HTTPS. `wait` is for one step and
-/// not for the whole file.
+/// Reads a file from the internet and gives it on in pieces. Redirects are followed as long as
+/// they stay with HTTPS. `wait` is for one step and not for the whole file.
 pub fn download(
     host: &str,
     path: &str,
@@ -210,47 +232,16 @@ pub fn download(
     is_stopped: &dyn Fn() -> bool,
     take: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
 ) -> Result<(), WebError> {
-    let ms = wait.as_millis().clamp(1, 60_000) as i32;
-    let (agent, host, path, verb) =
-        (wide("BS IP Scanner"), wide(host), wide(path), wide("GET"));
-    let none = WebError::NoAnswer;
-    // SAFETY: every text ends with zero and lives until the end of the function, as do the
-    // handles, which are dropped in the opposite order.
-    let request = unsafe {
-        let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-        let session = WinHttpOpen(agent.as_ptr(), proxy, null(), null(), 0);
-        let session = Handle::new(session).ok_or(WebError::NoAnswer)?;
-        if WinHttpSetTimeouts(session.0, ms, ms, ms, ms) == 0 {
-            return Err(none);
-        }
-        session.set(WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, ms as u32);
-        let new = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-        if !session.set(WINHTTP_OPTION_SECURE_PROTOCOLS, new | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3)
-            && !session.set(WINHTTP_OPTION_SECURE_PROTOCOLS, new)
-        {
-            return Err(none);
-        }
-        let connection = WinHttpConnect(session.0, host.as_ptr(), 443, 0);
-        let connection = Handle::new(connection).ok_or(WebError::NoAnswer)?;
-        let (verb, path, flags) = (verb.as_ptr(), path.as_ptr(), WINHTTP_FLAG_SECURE);
-        let request = WinHttpOpenRequest(connection.0, verb, path, null(), null(), null(), flags);
-        let request = Handle::new(request).ok_or(WebError::NoAnswer)?;
-        let https = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        if !request.set(WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES)
-            || !request.set(WINHTTP_OPTION_REDIRECT_POLICY, https)
-            || WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) == 0
-            || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0
-        {
-            return Err(none);
-        }
-        (request, connection, session)
-    };
-    let headers = read_headers(&request.0).ok_or(WebError::NoAnswer)?;
-    let status = headers.split_whitespace().nth(1).and_then(|t| t.parse().ok());
-    match status {
+    let open = open(host, path, "GET", wait, 0).ok_or(WebError::NoAnswer)?;
+    // SAFETY: a request without headers and body.
+    let sent = unsafe { WinHttpSendRequest(open.request.0, null(), 0, null(), 0, 0, 0) };
+    if sent == 0 || !receive(&open.request) {
+        return Err(WebError::NoAnswer);
+    }
+    match status(&open.request) {
         Some(200) => {}
         Some(other) => return Err(WebError::Status(other)),
-        None => return Err(none),
+        None => return Err(WebError::NoAnswer),
     }
     let (mut buffer, mut have) = (vec![0u8; 64 * 1024], 0);
     loop {
@@ -260,7 +251,7 @@ pub fn download(
         let (mut got, room) = (0u32, buffer.len() as u32);
         // SAFETY: the buffer has room for `room` bytes.
         let ok = unsafe {
-            WinHttpReadData(request.0 .0, buffer.as_mut_ptr().cast(), room, &mut got)
+            WinHttpReadData(open.request.0, buffer.as_mut_ptr().cast(), room, &mut got)
         };
         if ok == 0 {
             return Err(WebError::NoAnswer);
@@ -273,6 +264,54 @@ pub fn download(
             return Err(WebError::TooLong);
         }
         take(&buffer[..got as usize]).map_err(WebError::Io)?;
+    }
+}
+
+/// Sends `size` bytes, made of `data` again and again. `sent` hears of every piece and says
+/// whether to go on.
+pub fn upload(
+    host: &str,
+    path: &str,
+    size: u64,
+    wait: Duration,
+    data: &[u8],
+    sent: &dyn Fn(usize) -> bool,
+) -> Result<(), WebError> {
+    let open = open(host, path, "POST", wait, WINHTTP_DISABLE_REDIRECTS);
+    let open = open.ok_or(WebError::NoAnswer)?;
+    let all = u32::try_from(size).map_err(|_| WebError::TooLong)?;
+    let kind = wide("Content-Type: application/octet-stream");
+    // SAFETY: the header lives during the call; the body follows below.
+    let is_open = unsafe {
+        let len = kind.len() as u32 - 1;
+        WinHttpSendRequest(open.request.0, kind.as_ptr(), len, null(), 0, all, 0) != 0
+    };
+    if !is_open {
+        return Err(WebError::NoAnswer);
+    }
+    let mut left = size as usize;
+    while left > 0 {
+        let part = &data[..left.min(data.len())];
+        let mut wrote = 0u32;
+        // SAFETY: `part` has the length that is given and lives during the call.
+        let ok = unsafe {
+            let from = part.as_ptr().cast();
+            WinHttpWriteData(open.request.0, from, part.len() as u32, &mut wrote)
+        };
+        if ok == 0 || wrote == 0 {
+            return Err(WebError::NoAnswer);
+        }
+        left -= wrote as usize;
+        if !sent(wrote as usize) {
+            return Err(WebError::Stopped);
+        }
+    }
+    if !receive(&open.request) {
+        return Err(WebError::NoAnswer);
+    }
+    match status(&open.request) {
+        Some(200) => Ok(()),
+        other => Err(other.map_or(WebError::NoAnswer, WebError::Status)),
     }
 }
 

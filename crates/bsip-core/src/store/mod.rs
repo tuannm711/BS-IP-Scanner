@@ -1,6 +1,8 @@
 //! Everything the app remembers, in one SQLite file. Use one [`Store`] on one thread. The window,
 //! the tray and the background service can have the same file open.
 
+#[cfg(windows)]
+mod assess;
 mod clues;
 mod devices;
 #[cfg(windows)]
@@ -11,6 +13,8 @@ mod security;
 mod sites;
 mod vault;
 
+#[cfg(windows)]
+pub use assess::{Assessment, LeftOut, Line, Measured, Server};
 pub use devices::{HandledFinding, OpenFinding};
 #[cfg(windows)]
 pub use infra::{Access, Box, Saved, Use};
@@ -39,6 +43,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema5.sql"),
     include_str!("schema6.sql"),
     include_str!("schema7.sql"),
+    include_str!("schema8.sql"),
 ];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.

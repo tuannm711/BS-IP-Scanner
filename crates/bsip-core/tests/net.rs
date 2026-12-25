@@ -9,6 +9,8 @@ fn adapter() -> Adapter {
         mac: Some(Mac([0, 0x1D, 0xAA, 1, 2, 3])),
         gateway: None,
         dns: vec![],
+        dhcp: None,
+        wireless: false,
     }
 }
 

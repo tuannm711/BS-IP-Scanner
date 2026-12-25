@@ -2,15 +2,32 @@
 
 use bsip_core::mac::Mac;
 use bsip_core::infra::read::read;
+use bsip_core::dhcp::{Offer, CLIENT_PORT, SERVER_PORT};
 use bsip_core::infra::Reading;
 use bsip_core::net::Adapter;
 use bsip_core::probe::Prober;
 use bsip_core::scan::StopFlag;
 use bsip_core::site::{Presence, Site};
+use bsip_core::speed::{Partner, Progress, Speed, Trouble as SpeedTrouble};
 use bsip_core::win::inspect::{inspect, Manner, Outcome};
+use bsip_core::win::speed::{self, Host, HostNews};
 use bsip_core::snmp::{self, Limits, Login, Session, Trouble, Udp};
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
+
+/// How long to wait for servers that hand out addresses.
+pub const SEARCH: Duration = Duration::from_secs(10);
+
+/// What the computer that waits for another one tells.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Waiting {
+    /// The code that the other one needs.
+    Code(String),
+    Came(Partner),
+}
+
+pub type Pair = Result<(Partner, Speed), SpeedTrouble>;
 
 pub trait Network: Send + Sync {
     fn adapters(&self) -> io::Result<Vec<Adapter>>;
@@ -22,6 +39,22 @@ pub trait Network: Send + Sync {
     /// Asks an open port what it is. In a network of tests every port is closed.
     fn inspect(&self, _: Ipv4Addr, _: u16, _: Manner) -> Outcome {
         Outcome::Closed
+    }
+    /// Who hands out addresses in the network of this adapter? In a network of tests nobody.
+    fn offers(&self, _: &Adapter, _: &StopFlag) -> io::Result<Vec<Offer>> {
+        Ok(vec![])
+    }
+    /// Measures the internet. A network of tests has none.
+    fn internet(&self, _: &StopFlag, _: &dyn Fn(Progress)) -> Result<Speed, SpeedTrouble> {
+        Err(SpeedTrouble::NoAnswer)
+    }
+    /// Measures with the computer that waits at this address with this code.
+    fn measure_with(&self, _: Ipv4Addr, _: &str, _: &StopFlag, _: &dyn Fn(Progress)) -> Pair {
+        Err(SpeedTrouble::NoAnswer)
+    }
+    /// Waits at this address until another computer has measured.
+    fn wait_for(&self, _: Ipv4Addr, _: &StopFlag, _: &(dyn Fn(Waiting) + Sync)) -> Pair {
+        Err(SpeedTrouble::Busy)
     }
 }
 
@@ -43,6 +76,39 @@ impl Network for WindowsNetwork {
 
     fn inspect(&self, ip: Ipv4Addr, port: u16, manner: Manner) -> Outcome {
         inspect(ip, port, manner)
+    }
+
+    fn offers(&self, adapter: &Adapter, stop: &StopFlag) -> io::Result<Vec<Offer>> {
+        let Some(mac) = adapter.mac else { return Ok(vec![]) };
+        let own = SocketAddrV4::new(adapter.ip, CLIENT_PORT);
+        let to = SocketAddrV4::new(Ipv4Addr::BROADCAST, SERVER_PORT);
+        bsip_core::win::dhcp::offers(own, mac, to, SEARCH, stop)
+    }
+
+    fn internet(
+        &self,
+        stop: &StopFlag,
+        tell: &dyn Fn(Progress),
+    ) -> Result<Speed, SpeedTrouble> {
+        speed::internet(stop, tell)
+    }
+
+    fn measure_with(
+        &self,
+        ip: Ipv4Addr,
+        code: &str,
+        stop: &StopFlag,
+        tell: &dyn Fn(Progress),
+    ) -> Pair {
+        speed::measure_with(ip, code, stop, tell)
+    }
+
+    fn wait_for(&self, own: Ipv4Addr, stop: &StopFlag, tell: &(dyn Fn(Waiting) + Sync)) -> Pair {
+        let host = Host::open(own, speed::PORT)?;
+        tell(Waiting::Code(host.code.clone()));
+        host.run(speed::VALID, &speed::own_name(), stop, &|HostNews::Came(partner)| {
+            tell(Waiting::Came(partner));
+        })
     }
 }
 
@@ -104,6 +170,8 @@ mod tests {
             mac: None,
             gateway: None,
             dns: vec![],
+            dhcp: None,
+            wireless: false,
         };
         Connection { adapter, gateway_mac: gateway_mac.map(|n| Mac([0, 0, 0, 0, 1, n])) }
     }

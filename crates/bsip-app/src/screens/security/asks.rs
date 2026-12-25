@@ -23,7 +23,7 @@ use eframe::egui::{
 };
 
 /// Lines of a name and a value in a box.
-pub(super) fn facts(ui: &mut Ui, lines: &[(&str, String)]) {
+pub(in crate::screens) fn facts(ui: &mut Ui, lines: &[(&str, String)]) {
     let p = pal();
     boxed(ui, |ui| {
         for (i, (name, value)) in lines.iter().enumerate() {
@@ -45,7 +45,7 @@ pub(super) fn facts(ui: &mut Ui, lines: &[(&str, String)]) {
     });
 }
 
-fn boxed(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(in crate::screens) fn boxed(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let edge = Stroke::new(1.0_f32, pal().border);
     Frame::new().stroke(edge).corner_radius(CornerRadius::same(10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -79,7 +79,13 @@ impl Wish {
 }
 
 /// A box to tick, with a line that explains it.
-fn topic(ui: &mut Ui, on: &mut bool, enabled: bool, title: &str, about: &str) {
+pub(in crate::screens) fn topic(
+    ui: &mut Ui,
+    on: &mut bool,
+    enabled: bool,
+    title: &str,
+    about: &str,
+) {
     let p = pal();
     let size = vec2(ui.available_width(), 38.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());

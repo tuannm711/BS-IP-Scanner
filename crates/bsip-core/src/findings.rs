@@ -45,10 +45,18 @@ pub enum Kind {
     Certificate,
     /// The day has come to which the user accepted a danger.
     AcceptedDue,
+    /// Somebody hands out addresses who does not belong here. The detail is its gateway.
+    DhcpServer,
+    /// The range of the DHCP server is nearly used up. The detail is "used/all".
+    DhcpRoom,
+    /// The internet is slower than what was bought. The detail is "Mbps/plan".
+    SlowInternet,
+    /// The score of the site changed. The detail is "before/now".
+    Score,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 20] = [
         Kind::NotAllowed,
         Kind::GatewayChanged,
         Kind::NewDevice,
@@ -65,6 +73,10 @@ impl Kind {
         Kind::RiskyPort,
         Kind::Certificate,
         Kind::AcceptedDue,
+        Kind::DhcpServer,
+        Kind::DhcpRoom,
+        Kind::SlowInternet,
+        Kind::Score,
     ];
 
     /// The name in the database. Never change one.
@@ -86,6 +98,10 @@ impl Kind {
             Kind::RiskyPort => "risky_port",
             Kind::Certificate => "certificate",
             Kind::AcceptedDue => "accepted_due",
+            Kind::DhcpServer => "dhcp_server",
+            Kind::DhcpRoom => "dhcp_room",
+            Kind::SlowInternet => "slow_internet",
+            Kind::Score => "score",
         }
     }
 
@@ -93,10 +109,13 @@ impl Kind {
         match self {
             Kind::NotAllowed | Kind::GatewayChanged => Severity::High,
             Kind::HiddenSwitch | Kind::LineDown | Kind::Danger => Severity::High,
+            Kind::DhcpServer => Severity::High,
+            Kind::DhcpRoom | Kind::SlowInternet => Severity::Warning,
             Kind::RiskyPort | Kind::Certificate => Severity::Warning,
             Kind::NewDevice | Kind::WrongVlan | Kind::FixedIpTaken => Severity::Warning,
             Kind::Moved | Kind::PortErrors | Kind::PortVlans => Severity::Warning,
             Kind::MacChanged | Kind::Firmware | Kind::AcceptedDue => Severity::Information,
+            Kind::Score => Severity::Information,
         }
     }
 }

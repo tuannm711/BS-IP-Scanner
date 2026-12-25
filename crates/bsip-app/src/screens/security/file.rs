@@ -168,7 +168,7 @@ impl App {
     }
 }
 
-pub(super) fn progress_bar(ui: &mut Ui, share: f32) {
+pub(in crate::screens) fn progress_bar(ui: &mut Ui, share: f32) {
     let p = pal();
     let size = vec2(ui.available_width(), 8.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());

@@ -56,6 +56,8 @@ mod tests {
             mac: None,
             gateway: None,
             dns: vec![],
+            dhcp: None,
+            wireless: false,
         };
         assert_eq!(broadcast(&adapter), Ipv4Addr::new(10, 10, 3, 255));
         // Without a hardware address, as in a VPN, nothing is sent.
