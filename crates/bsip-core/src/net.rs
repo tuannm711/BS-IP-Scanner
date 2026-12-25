@@ -12,6 +12,8 @@ pub struct Adapter {
     pub mac: Option<Mac>,
     pub gateway: Option<Ipv4Addr>,
     pub dns: Vec<Ipv4Addr>,
+    /// The server that gave this address. None for one that was typed in.
+    pub dhcp: Option<Ipv4Addr>,
 }
 
 impl Adapter {

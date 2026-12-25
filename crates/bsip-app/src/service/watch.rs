@@ -1311,6 +1311,7 @@ mod tests {
                 mac: Some(mac(200)),
                 gateway: Some(ip(1)),
                 dns: vec![],
+                dhcp: None,
             };
             Ok(if self.world().cable_out { vec![] } else { vec![adapter] })
         }

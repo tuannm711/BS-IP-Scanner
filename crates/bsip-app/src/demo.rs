@@ -225,6 +225,7 @@ impl Network for Demo {
             mac: Some(Mac([0x3C, 0x52, 0x82, 0x20, 0, 37])),
             gateway: Some(ip(1)),
             dns: vec![ip(1)],
+            dhcp: None,
         }])
     }
 

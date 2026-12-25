@@ -104,6 +104,7 @@ mod tests {
             mac: None,
             gateway: None,
             dns: vec![],
+            dhcp: None,
         };
         Connection { adapter, gateway_mac: gateway_mac.map(|n| Mac([0, 0, 0, 0, 1, n])) }
     }

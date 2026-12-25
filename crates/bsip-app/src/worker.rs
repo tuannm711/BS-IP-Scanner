@@ -1370,6 +1370,7 @@ mod tests {
                 mac: Some(Mac([0, 1, 2, 3, 4, 5])),
                 gateway: Some(ip(1)),
                 dns: vec![],
+                dhcp: None,
             }])
         }
         fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {

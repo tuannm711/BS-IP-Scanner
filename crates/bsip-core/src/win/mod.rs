@@ -2,9 +2,11 @@
 
 mod ask;
 pub mod crypt;
+pub mod dhcp;
 mod http;
 pub mod inspect;
 mod letters;
+pub mod speed;
 
 pub use http::{download, post_form, WebError};
 pub use letters::composed;
@@ -81,6 +83,7 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                 dns.extend(ipv4(&s.Address));
                 server = s.Next;
             }
+            let dhcp = ipv4(&a.Dhcpv4Server);
             let mac = (a.PhysicalAddressLength == 6)
                 .then(|| a.PhysicalAddress[..6].try_into().ok().and_then(Mac::from_device))
                 .flatten();
@@ -95,6 +98,7 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                         mac,
                         gateway,
                         dns: dns.clone(),
+                        dhcp,
                     });
                 }
             }
