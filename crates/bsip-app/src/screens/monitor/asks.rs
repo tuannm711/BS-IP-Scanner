@@ -129,8 +129,11 @@ pub struct Bot {
     token: Secret,
     to: String,
     types: bool,
-    testing: bool,
-    pub answer: Option<Result<(), SendError>>,
+    /// The receiver of the message that is on its way.
+    testing: Option<String>,
+    answer: Option<Result<(), SendError>>,
+    /// A receiver that is known to work, or was saved before.
+    known: String,
 }
 
 impl Bot {
@@ -140,9 +143,53 @@ impl Bot {
             token: Secret::default(),
             to: s.telegram_to.clone(),
             types: s.telegram_types,
-            testing: false,
+            testing: None,
             answer: None,
+            known: s.telegram_to.clone(),
         }
+    }
+
+    /// The end of a test, with the receiver that works.
+    pub fn told(&mut self, answer: Result<String, SendError>) {
+        let asked = self.testing.take();
+        self.answer = Some(answer.map(|to| {
+            // The user may have typed another one meanwhile.
+            if asked.as_deref() == Some(self.to.trim()) {
+                self.to = to.clone();
+            }
+            self.known = to;
+        }));
+    }
+
+    /// The name of a person has to become a number first, and only a test finds it.
+    fn needs_test(&self) -> bool {
+        let to = self.to.trim();
+        self.on && to.starts_with('@') && is_receiver(to) && to != self.known
+    }
+}
+
+/// What to do about a "no" of Telegram.
+fn refusal(why: &str) -> String {
+    let has = |text: &str| why.to_lowercase().contains(text);
+    match () {
+        _ if has("chat not found") || has("initiate conversation") => tr(
+            "Telegram chưa cho bot nhắn tới người nhận này. Người đó cần mở bot trong Telegram, \
+             bấm Start hoặc gửi một tin bất kỳ, rồi bạn bấm Gửi thử lại trong 24 giờ. Nếu là \
+             nhóm, hãy thêm bot vào nhóm.",
+            "Telegram does not let the bot write to this receiver yet. They have to open the bot \
+             in Telegram and press Start or send it any message; then press Test again within \
+             24 hours. For a group, add the bot to it.",
+        )
+        .into(),
+        _ if has("blocked by the user") => {
+            tr("Người nhận đã chặn bot.", "The receiver has blocked the bot.").into()
+        }
+        _ if has("unauthorized") => tr(
+            "Mã của bot không đúng hoặc đã bị thu hồi. Hãy lấy lại từ @BotFather.",
+            "The token is wrong or no longer valid. Get it again from @BotFather.",
+        )
+        .into(),
+        _ => trf!("Telegram từ chối: {}", "Telegram refused: {}", why),
     }
 }
 
@@ -705,9 +752,6 @@ pub fn telegram(app: &mut App, ctx: &egui::Context, bot: &mut Bot) -> bool {
     let p = pal();
     let mut answer = None;
     let saved = !app.settings.telegram_token.is_empty();
-    if bot.answer.is_some() {
-        bot.testing = false;
-    }
     let closed = modal(ctx, "telegram", |ui| {
         let about = tr(
             "Để biết có chuyện khi bạn không ngồi ở máy đó. Tắt sẵn.",
@@ -730,7 +774,8 @@ pub fn telegram(app: &mut App, ctx: &egui::Context, bot: &mut Bot) -> bool {
             false => tr("Mã của bot", "Token of the bot"),
         };
         secret_field(ui, label, &mut bot.token, width);
-        field(ui, tr("Người nhận", "Receiver"), &mut bot.to, "123456789", width, true);
+        let hint = tr("@tên hoặc số ID", "@name or ID");
+        field(ui, tr("Người nhận", "Receiver"), &mut bot.to, hint, width, true);
         let text = tr(
             "Tin nhắn đi qua máy chủ của Telegram. Chỉ gồm tên địa điểm, tên thiết bị và chuyện \
              gì xảy ra; không có IP, MAC hay mật khẩu.",
@@ -752,8 +797,16 @@ pub fn telegram(app: &mut App, ctx: &egui::Context, bot: &mut Bot) -> bool {
             let text = "Mã của bot có dạng 123456789:AAH…, lấy từ @BotFather.";
             problem(ui, tr(text, "A token looks like 123456789:AAH…, and @BotFather gives it."));
         } else if !to.is_empty() && !is_receiver(to) {
-            let text = "Người nhận là một dãy số, có dấu trừ nếu là nhóm, hoặc @tên của kênh.";
-            problem(ui, tr(text, "The receiver is a number, or the @name of a channel."));
+            let text = "Người nhận là @tên hoặc số ID. Số của nhóm có dấu trừ ở đầu.";
+            problem(ui, tr(text, "The receiver is an @name or an ID, with a minus for a group."));
+        } else if bot.needs_test() && bot.answer.is_none() {
+            let text = tr(
+                "Với @tên, hãy bấm Gửi thử trước khi lưu. Nếu là một người, họ cần mở bot và bấm \
+                 Start trước.",
+                "With an @name, press Test before you save. A person has to open the bot and press \
+                 Start first.",
+            );
+            hint_box(ui, Tone::Neutral, None, text);
         }
         match &bot.answer {
             Some(Ok(())) => {
@@ -764,18 +817,19 @@ pub fn telegram(app: &mut App, ctx: &egui::Context, bot: &mut Bot) -> bool {
                 problem(ui, tr("Không tới được Telegram.", "Telegram could not be reached."));
             }
             Some(Err(SendError::Refused(why))) => {
-                problem(ui, &trf!("Telegram từ chối: {}", "Telegram refused: {}", why));
+                problem(ui, &refusal(why));
             }
             None => {}
         }
-        let test = if bot.testing { tr("Đang gửi", "Sending") } else { tr("Gửi thử", "Test") };
-        let ready = full || !bot.on;
+        let is_testing = bot.testing.is_some();
+        let test = if is_testing { tr("Đang gửi", "Sending") } else { tr("Gửi thử", "Test") };
+        let ready = full && !bot.needs_test() || !bot.on;
         answer = actions(
             ui,
             &[
                 action(Kind::Secondary, test, true)
                     .icon(icons::SEND)
-                    .enabled(full && !bot.testing),
+                    .enabled(full && !is_testing),
                 action(Kind::Primary, tr("Lưu", "Save"), true).enabled(ready),
             ],
         );
@@ -783,7 +837,7 @@ pub fn telegram(app: &mut App, ctx: &egui::Context, bot: &mut Bot) -> bool {
     let token = Zeroizing::new(bot.token.trim().to_string());
     match answer {
         Some(0) => {
-            (bot.testing, bot.answer) = (true, None);
+            (bot.testing, bot.answer) = (Some(bot.to.trim().into()), None);
             let old = app.settings.telegram_token.clone();
             let text = tr(
                 "BS IP Scanner: tin thử. Cảnh báo sẽ tới đây.",
@@ -807,6 +861,27 @@ pub fn telegram(app: &mut App, ctx: &egui::Context, bot: &mut Bot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_of_a_person_becomes_a_number() {
+        let mut bot = Bot::of(&crate::settings::Settings::default());
+        bot.on = true;
+        bot.to = " @lan_anh ".into();
+        assert!(bot.needs_test());
+        bot.testing = Some("@lan_anh".into());
+        bot.told(Err(SendError::Refused("Bad Request: chat not found".into())));
+        assert!(bot.needs_test() && bot.testing.is_none());
+        bot.testing = Some("@lan_anh".into());
+        bot.told(Ok("42".into()));
+        assert_eq!((bot.to.as_str(), bot.needs_test()), ("42", false));
+        // What was typed during the test stays.
+        bot.to = "@hoa_le".into();
+        bot.testing = Some("@minh".into());
+        bot.told(Ok("43".into()));
+        assert_eq!((bot.to.as_str(), bot.needs_test()), ("@hoa_le", true));
+        assert!(refusal("Bad Request: chat not found").contains("Start"));
+        assert!(refusal("Too Many Requests").contains("Too Many Requests"));
+    }
 
     #[test]
     fn a_schedule_is_the_same_after_editing() {

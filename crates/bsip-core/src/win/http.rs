@@ -11,6 +11,8 @@ use std::ptr::null;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Networking::WinHttp::*;
 
+/// The most that a server on the internet may answer to a form.
+const MAX_ANSWER: usize = 1024 * 1024;
 const MAX_HEADERS: u32 = 16 * 1024;
 
 fn wide(text: &str) -> Vec<u16> {
@@ -117,17 +119,17 @@ fn request(
         let headers = read_headers(&request)?;
         // The first line is "HTTP/1.1 200 OK".
         let status = headers.split_whitespace().nth(1)?.parse().ok()?;
-        let body = read_body(&request, end);
+        let body = read_body(&request, end, MAX_BODY);
         Some(Reply { status, headers, body })
     }
 }
 
-/// The body, up to the most that is ever read.
-fn read_body(request: &Handle, end: Instant) -> Vec<u8> {
-    let mut body = vec![0u8; MAX_BODY];
+/// The body, up to `most` bytes.
+fn read_body(request: &Handle, end: Instant, most: usize) -> Vec<u8> {
+    let mut body = vec![0u8; most];
     let mut have = 0;
-    while have < MAX_BODY && Instant::now() < end {
-        let (mut got, room) = (0u32, (MAX_BODY - have) as u32);
+    while have < most && Instant::now() < end {
+        let (mut got, room) = (0u32, (most - have) as u32);
         let into = body[have..].as_mut_ptr().cast();
         // SAFETY: there is room for `room` bytes behind `into`.
         if unsafe { WinHttpReadData(request.0, into, room, &mut got) } == 0 || got == 0 {
@@ -207,7 +209,7 @@ pub fn post_form(
     if sent == 0 || !receive(&open.request) {
         return None;
     }
-    Some((status(&open.request)?, read_body(&open.request, end)))
+    Some((status(&open.request)?, read_body(&open.request, end, MAX_ANSWER)))
 }
 
 #[derive(Debug)]

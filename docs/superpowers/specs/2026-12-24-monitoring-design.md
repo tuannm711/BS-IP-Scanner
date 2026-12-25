@@ -150,7 +150,10 @@ when the user chose so) and what happened. Never an IP or MAC address, never any
 an unnamed device is "một thiết bị chưa rõ tên". A test checks this for every kind of message.
 The token is encrypted with the key of this computer (DPAPI) and never appears in the log. A message
 that could not be sent is tried again for 24 hours, so an internet outage is told afterwards.
-Nothing is ever read from Telegram.
+A bot cannot write to the `@name` of a person, only to their number, and only after they wrote to the
+bot. So "Gửi thử" with an `@name` that is refused asks `getUpdates` once who wrote to the bot, takes
+the number of the person with that name and saves the number. Nothing else is read from Telegram, and
+the service never asks.
 
 ## 7. Screens
 
