@@ -31,8 +31,9 @@ everything the app knows about a site into a score of 100 with a list of what to
   `win::speed`: sockets, and the server of Cloudflare through WinHTTP.
 - `bsip-core::assess`: the 48 checks, the score, the gain of every repair. Pure. No texts for people.
 - `bsip-core::store::assess`, schema 8.
-- `bsip-app`: `facts.rs` (collects what the checks look at), `advice.rs` (all texts), `screens/assess/`,
-  `screens/tools/`, and the parts of worker and service.
+- `bsip-app`: `rating.rs` (collects what the checks look at, and keeps the result), `searching.rs` (asking for
+  servers, and what is new about them), `advice.rs` (all texts), `screens/assess/`, `screens/tools/`, and the
+  parts of worker and service.
 
 ## 3. The way over time
 
@@ -87,15 +88,19 @@ what the app has seen.
 
 ## 7. What is kept (schema 8)
 
-`assessment`, `assessed` (each check: share, numbers, devices), `left_out` (not applicable, with the reason),
-`speed`, `dhcp_server` (with what it offers and whether the user allowed it), `dhcp_range`, `news` (changes that
-belong to no device: strange DHCP server, range nearly full, internet slower than the plan, score changed), and
-columns of `monitor` for the three new schedules.
+`assessment`, `outcome` (each check: points, numbers, devices), `left_out` (not applicable, with the reason),
+`speed`, `line` (the plan, the range of addresses and the last search, one row for each site), `dhcp_server` (with
+what it offers and whether the user allowed it), and columns of `monitor` for the three new schedules. How often
+the service searches for servers can be chosen, from 10 minutes to a day.
+
+Changes that belong to the whole site (strange DHCP server, range nearly full, internet slower than the plan, score
+changed) are findings like all others; they hang on the device they are about, else on the gateway.
 
 New notices: strange DHCP server (told at once), range nearly full, slow internet, new score.
 
 ## 8. Tests
 
 Packets with every kind of damage; a made-up DHCP server and a made-up speed partner on 127.0.0.1; all 48 checks
-with facts that pass and that fail; the score of the frames (62). No test asks Cloudflare or broadcasts.
+with facts that pass and that fail, and their texts in both languages; the schedules of the service with a clock
+that the test moves. No test asks Cloudflare or broadcasts.
 By hand: a real network with a second DHCP server, a real line.
