@@ -82,12 +82,12 @@ They were only tried with 127.0.0.1 and made-up numbers. Ask the owner of the ne
 
 ## Updates
 
-Nothing was released yet, so the way from one version to the next was only tried with a made-up GitHub.
+0.1.0 was signed and published as a pre-release on 2026-12-25. The way from one version to the next was only tried
+with a made-up GitHub so far.
 
 | Check | How | Added |
 |---|---|---|
-| The key | The owner runs `scripts/new-update-key.ps1 -Copy <file outside the repository>` once, commits the public key, and keeps the copy and its password in two safe places | 2026-12-25 |
-| The first update | Release 0.1.0 and then a small 0.1.1, each with the files from `dist` that `scripts/release.ps1` names. 0.1.0 has to find, load and install it; data and settings stay | 2026-12-25 |
+| The first update | Turn 0.1.0 into a full release, then publish a small 0.1.1 with the files from `dist` that `scripts/release.ps1` names. 0.1.0 has to find, load and install it; data and settings stay | 2026-12-25 |
 | With monitoring | The same with the service on: Windows asks once, the history goes on | 2026-12-25 |
 | A damaged file | Change one byte of the exe of a draft release for testing: refused and deleted | 2026-12-25 |
 | Virus scanner | SmartScreen and Defender let the new exe start | 2026-12-25 |
