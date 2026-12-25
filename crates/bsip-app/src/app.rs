@@ -554,7 +554,7 @@ impl App {
                 }
                 Msg::Tested(answer) => {
                     if let Some(Dialog::Telegram(bot)) = &mut self.dialog {
-                        bot.answer = Some(answer);
+                        bot.told(answer);
                     }
                 }
                 Msg::Go(wish) => self.wished(&wish),

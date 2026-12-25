@@ -340,6 +340,16 @@
 - **Lesson:** before a rule names a maker from a web page, ask whether the page can run on the hardware of someone
   else. After a real scan, compare every line with the real devices, not only the one that was reported.
 
+## L-47: a receiver that Telegram does not know
+
+- **Problem:** a test message reached a group but not a person entered as `@name`, and the window only repeated the
+  English words of Telegram.
+- **Cause:** a bot can use the `@name` of a channel only. For a person it needs their number, and they have to write to
+  the bot first. The window accepted the name without saying so.
+- **Fix:** the test looks up the number among those who wrote to the bot and saves it; a refusal says what to do.
+- **Lesson:** for a service of someone else, read the rules for every kind of input the window accepts, and turn its
+  usual refusals into a next step.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave
