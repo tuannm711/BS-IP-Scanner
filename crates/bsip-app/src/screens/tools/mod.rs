@@ -11,7 +11,7 @@ pub use ping::Target;
 
 use super::infra::find::Search;
 use super::{line, title_line};
-use crate::app::{App, Then};
+use crate::app::App;
 use crate::i18n::{decimal, tr};
 use crate::searching::Found;
 use crate::reading::Refusal;
@@ -138,10 +138,6 @@ impl App {
             Tab::Speed => self.speed_page(ui, rest),
             Tab::Place => self.find_place(ui, rest),
         }
-    }
-
-    pub fn show_tool(&mut self, tab: Tab) {
-        self.attempt(Then::Tool(tab));
     }
 }
 

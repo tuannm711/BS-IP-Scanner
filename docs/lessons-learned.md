@@ -311,6 +311,8 @@
   one lock at once.
 - Port 47808 belongs to BACnet; the measurement between two computers uses 47908.
 - A row of the report was cut by the end of the page. Look at every page of a long document, not at the first.
+- A function that only the demonstration used gave a warning in the release build, which no check looked at. Read the
+  output of `scripts/release.ps1` as well.
 - The folder of an older demonstration showed old numbers. Use a new folder when the made-up data changed.
 
 ## First real network, 2026-12-24

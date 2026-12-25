@@ -2,7 +2,7 @@
 //! `BSIP_SHOTS="scan,devices,dark"` with `BSIP_SHOT_DIR`. A window with a graphics card cannot be
 //! photographed from outside.
 
-use crate::app::{App, Dialog, Screen};
+use crate::app::{App, Dialog, Screen, Then};
 use crate::book::Ask;
 use crate::screens::infra;
 use bsip_core::security::judge::Issue;
@@ -72,11 +72,11 @@ impl App {
             "trace" => self.start_trace(value),
             "minute" => crate::demo::fill_minute(&mut self.tools_ui.targets),
             "way" => {
-                self.show_tool(crate::screens::tools::Tab::Way);
+                self.attempt(Then::Tool(crate::screens::tools::Tab::Way));
                 self.tools_ui.way = Some(crate::demo_rate::way());
             }
-            "servers" => self.show_tool(crate::screens::tools::Tab::Servers),
-            "speed" => self.show_tool(crate::screens::tools::Tab::Speed),
+            "servers" => self.attempt(Then::Tool(crate::screens::tools::Tab::Servers)),
+            "speed" => self.attempt(Then::Tool(crate::screens::tools::Tab::Speed)),
             "assess" => {
                 use crate::screens::assess::View;
                 let check = bsip_core::assess::Check::from_code(value);
