@@ -70,9 +70,10 @@ impl Kind {
         use Kind::*;
         matches!(
             (self, other),
-            (Server | Nas, Computer)
-                | (Nas, Server)
-                | (Server | Computer | Nas, VirtualMachine)
+            (Server | Nas | VirtualMachine, Computer)
+                // A NAS runs services and stores what cameras see.
+                | (Nas, Server | Camera)
+                | (Server | Nas, VirtualMachine)
                 | (Firewall, Router)
                 | (Router | Firewall, AccessPoint)
                 | (Camera | Tv, SmartHome)
@@ -334,6 +335,15 @@ fn texts(a: &String, b: &String) -> Match {
     }
 }
 
+/// Linux is the base of many systems, so the name of the other one says more.
+fn systems(a: &String, b: &String) -> Match {
+    match (a.as_str(), b.as_str()) {
+        ("Linux", other) if !other.starts_with("Windows") => Match::Replace,
+        (other, "Linux") if !other.starts_with("Windows") => Match::Keep,
+        _ => texts(a, b),
+    }
+}
+
 type Answers<T> = Vec<(T, Confidence, Clue)>;
 
 fn choose<T: Clone>(answers: Answers<T>, compare: impl Fn(&T, &T) -> Match) -> Option<Found<T>> {
@@ -416,7 +426,7 @@ pub fn conclude(clues: &[Clue]) -> Identity {
         kind: choose(kind, kinds),
         vendor,
         model,
-        system: choose(system, texts),
+        system: choose(system, systems),
         serial: choose(serial, texts),
         firmware: choose(firmware, texts),
     }
@@ -616,8 +626,45 @@ mod tests {
             Some((Kind::Firewall, None)));
         assert_eq!(kind(&[("mac", "52:54:00:12:34:56"), ("port", "135"), ("port", "1433")]),
             Some((Kind::Server, None)));
-        let linux = about(&[("ssh", "SSH-2.0-dropbear"), ("web.title", "OpenWrt - LuCI")]);
-        assert_eq!(linux.system.unwrap().or.as_deref(), Some("OpenWrt"));
+        // Linux is what most of these systems are made of.
+        for title in ["OpenWrt - LuCI", "airOS"] {
+            let found = about(&[("ssh", "SSH-2.0-dropbear"), ("web.title", title)]);
+            let system = found.system.unwrap();
+            assert!(title.contains(&system.value), "{}", system.value);
+            assert_eq!((system.or, system.confidence), (None, Confidence::Likely));
+        }
+    }
+
+    /// A program that manages devices of a maker runs on the hardware of another one.
+    #[test]
+    fn a_program_does_not_name_the_device() {
+        let nas = [("mac.vendor", "Synology Incorporated"), ("port", "554"), ("port", "8443")];
+        for title in ["UniFi Network", "Omada Controller", "Home Assistant", "3CX"] {
+            let mut clues = nas.to_vec();
+            clues.push(("web.title", title));
+            assert_eq!(short(&about(&clues)), "Nas Guess, Synology, -, -", "{title}");
+        }
+    }
+
+    #[test]
+    fn devices_of_a_real_network_are_recognised() {
+        for (clues, expected) in [
+            (
+                &[("mac.vendor", "Proxmox Server Solutions GmbH"),
+                    ("ssh", "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20")][..],
+                "VirtualMachine Guess, Proxmox, -, Ubuntu Linux",
+            ),
+            (
+                &[("mac.vendor", "Ubiquiti Inc"), ("web.title", "UISP Router")],
+                "Router Likely, Ubiquiti, UISP Router, -",
+            ),
+            (
+                &[("gateway", "yes"), ("ssh", "SSH-2.0-dropbear"), ("web.goto", "/cgi-bin/luci/")],
+                "Router Likely, -, -, OpenWrt",
+            ),
+        ] {
+            assert_eq!(short(&about(clues)), expected);
+        }
     }
 
     #[test]

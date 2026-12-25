@@ -189,13 +189,13 @@ pub fn vendor_text(row: &Row, site: Option<&Site>) -> String {
 
 /// The most useful words about a device for one cell of a table.
 pub fn maker_and_model(row: &Row, site: Option<&Site>) -> String {
-    match (&row.identity.model, &row.identity.system) {
-        (Some(model), _) => match &row.identity.vendor {
-            Some(vendor) => format!("{} {}", found_text(vendor), found_text(model)),
-            None => found_text(model),
-        },
-        (None, Some(system)) => system_text(system),
-        (None, None) => vendor_text(row, site),
+    let vendor = row.identity.vendor.as_ref().map(found_text);
+    match (vendor, &row.identity.model, &row.identity.system) {
+        (Some(vendor), Some(model), _) => format!("{vendor} {}", found_text(model)),
+        (Some(vendor), None, Some(system)) => format!("{vendor} · {}", system_text(system)),
+        (None, Some(model), _) => found_text(model),
+        (None, None, Some(system)) => system_text(system),
+        (_, None, None) => vendor_text(row, site),
     }
 }
 
@@ -315,5 +315,38 @@ mod tests {
         let clue = Clue::new(Field::SmbVersion, "10.0.17763").unwrap();
         let system = conclude(&[clue]).system.unwrap();
         assert_eq!(system_text(&system), "Windows 10 1809 hoặc Server 2019");
+    }
+
+    /// The table and the details beside it must name the same maker.
+    #[test]
+    fn the_table_always_names_the_maker() {
+        let row = |clues: &[(Field, &str)]| {
+            let clues: Vec<_> = clues.iter().filter_map(|(f, t)| Clue::new(*f, t)).collect();
+            Row {
+                ip: [10, 0, 0, 5].into(),
+                device: None,
+                name: None,
+                mac: None,
+                state: Default::default(),
+                online: true,
+                first_seen: 0,
+                last_seen: 0,
+                host: None,
+                chosen: None,
+                identity: std::sync::Arc::new(conclude(&clues)),
+            }
+        };
+        let maker = (Field::MacVendor, "Ubiquiti Inc");
+        let linux = (Field::Ssh, "SSH-2.0-dropbear_2024.86");
+        let model = (Field::UpnpModel, "U6-Lite");
+        for (clues, expected) in [
+            (&[maker, linux][..], "Ubiquiti · Linux"),
+            (&[maker], "Ubiquiti"),
+            (&[linux], "Linux"),
+            (&[maker, linux, model], "Ubiquiti U6-Lite"),
+            (&[], "Không có MAC"),
+        ] {
+            assert_eq!(maker_and_model(&row(clues), None), expected);
+        }
     }
 }
