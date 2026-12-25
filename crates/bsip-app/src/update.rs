@@ -800,6 +800,70 @@ mod tests {
         assert!(matches!(wrong, Err(WebError::Status(404))));
     }
 
+    /// GitHub, for an exe in another folder.
+    struct Near {
+        exe: PathBuf,
+        /// One byte of the new exe changes on the way.
+        spoils: bool,
+    }
+
+    impl Shop for Near {
+        fn get(
+            &self,
+            host: &str,
+            path: &str,
+            most: u64,
+            stop: &StopFlag,
+            take: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+        ) -> Result<(), WebError> {
+            let mut spoils = self.spoils && path.ends_with(EXE);
+            GitHub.get(host, path, most, stop, &mut |part| {
+                let mut part = part.to_vec();
+                if std::mem::take(&mut spoils) {
+                    part[0] ^= 1;
+                }
+                take(&part)
+            })
+        }
+        fn key(&self) -> Option<[u8; 64]> {
+            GitHub.key()
+        }
+        fn exe(&self) -> Option<PathBuf> {
+            Some(self.exe.clone())
+        }
+        fn check(&self, new: &Path, copy: &Path) -> Result<(), String> {
+            GitHub.check(new, copy)
+        }
+        fn asks_alone(&self) -> bool {
+            false
+        }
+    }
+
+    /// By hand only, in a copy of the repository with a smaller version in `Cargo.toml`. The
+    /// folder `BSIP_OLD` has a database, and in `app` the exe of that version. `BSIP_NEW` is the
+    /// version that is published.
+    #[test]
+    #[ignore = "needs the internet and an older exe"]
+    fn the_published_version_replaces_an_older_one() {
+        let folder = PathBuf::from(std::env::var_os("BSIP_OLD").unwrap());
+        let new = Version::read(&std::env::var("BSIP_NEW").unwrap()).unwrap();
+        let exe = folder.join("app").join(EXE);
+        let before = std::fs::read(&exe).unwrap();
+        let get = |spoils| {
+            let shop = Near { exe: exe.clone(), spoils };
+            fetch(&shop, &folder, new, &StopFlag::default(), |_| {}).map(|_| shop)
+        };
+        assert!(matches!(get(true), Err(Fault::Untrusted)));
+        assert!(!waiting(&folder).exists());
+        assert!(std::fs::read(&exe).unwrap() == before);
+
+        let shop = get(false).ok().unwrap();
+        install(&shop, &folder).unwrap();
+        assert!(std::fs::read(&exe).unwrap() != before);
+        assert!(std::fs::read(exe.with_extension("old")).unwrap() == before);
+        assert_eq!(std::fs::read_dir(backups(&folder)).unwrap().count(), 1);
+    }
+
     #[test]
     fn the_key_in_the_repository_is_a_key_or_a_remark() {
         let lines: Vec<_> = KEY.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).collect();

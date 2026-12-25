@@ -91,3 +91,58 @@ pub fn watch(id: u64, text: &str, network: &dyn Network, stop: &StopFlag, tell: 
     let show = |answers| tell(News::Round { id, answers });
     route::watch(ip, prober.as_ref(), stop, EVERY, show);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::WindowsNetwork;
+    use std::sync::Mutex;
+
+    /// By hand only: measures the real internet, to be compared with `ping` and `tracert`.
+    #[test]
+    #[ignore = "needs the internet, and a few hundred MB"]
+    fn the_real_internet_is_measured() {
+        let (target, network) = ("1.1.1.1", WindowsNetwork);
+        let news = Mutex::new(vec![]);
+        let tell = |n: News| news.lock().unwrap().push(n);
+        let (end, stop) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || ping(1, target, &WindowsNetwork, &stop, tell));
+            std::thread::sleep(Duration::from_secs(20));
+            drop(end);
+        });
+        let answers: Vec<Option<f32>> = std::mem::take(&mut *news.lock().unwrap())
+            .into_iter()
+            .filter_map(|n| if let News::Ping { ms, .. } = n { Some(ms) } else { None })
+            .collect();
+        let good: Vec<f32> = answers.iter().flatten().copied().collect();
+        let average = good.iter().sum::<f32>() / good.len().max(1) as f32;
+        println!("ping: {} of {} answered, {average:.1} ms", good.len(), answers.len());
+
+        way(2, target, &network, &StopFlag::default(), tell);
+        for n in std::mem::take(&mut *news.lock().unwrap()) {
+            match n {
+                News::Hop { hop, .. } => println!("{:2} {:?} {:?}", hop.number, hop.ip, hop.times),
+                News::Traced { reached, .. } => println!("{reached:?}"),
+                _ => {}
+            }
+        }
+
+        let (flag, mut seen) = (StopFlag::default(), route::Route::default());
+        std::thread::scope(|scope| {
+            scope.spawn(|| watch(3, target, &network, &flag, tell));
+            std::thread::sleep(Duration::from_secs(30));
+            flag.stop();
+        });
+        for n in std::mem::take(&mut *news.lock().unwrap()) {
+            if let News::Round { answers, .. } = n {
+                seen.add(seen.now + 1, &answers);
+            }
+        }
+        println!("way: {} hops, {} rounds, {:?}", seen.points.len(), seen.rounds, seen.verdict());
+
+        let speed = network.internet(&StopFlag::default(), &|_| {}).unwrap();
+        println!("{speed:?}, Wi-Fi: {}", crate::rating::is_wireless(&network));
+        assert!(!good.is_empty() && speed.down > 0.0 && speed.up > 0.0);
+    }
+}
