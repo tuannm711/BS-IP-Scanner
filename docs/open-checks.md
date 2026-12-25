@@ -10,7 +10,6 @@ Checks that need the owner, a real network or another computer. All of them must
 | The list agrees with another IP scanner | Scan the same range with both and explain every difference | 2026-12-24 |
 | Ping and traceroute | Ask the owner first. Ping the gateway and one outside address for a minute, trace the outside address, and compare with `ping` and `tracert` | 2026-12-24 |
 | The exe on a clean computer | Start `dist\BSIPScanner.exe` on a Windows 10 and a Windows 11 without development tools | 2026-12-24 |
-| 5,000 devices | Scroll the tables with 5,000 devices; it must stay smooth (section 14, point 3) | 2026-12-24 |
 | Clipboard history | Copy a password, press Win+V: it must not be listed. After 30 seconds nothing can be pasted | 2026-12-24 |
 | A real printer | Print the handover sheet and the recovery key on A4; nothing may be cut off at the edges | 2026-12-24 |
 | Windows lock | Open the profiles, start an edit, press Win+L, sign in again: the profiles are locked and the edit is offered again | 2026-12-24 |
@@ -86,7 +85,7 @@ Nothing was released yet, so the way from one version to the next was only tried
 | Check | How | Added |
 |---|---|---|
 | The key | The owner runs `scripts/new-update-key.ps1 -Copy <file outside the repository>` once, commits the public key, and keeps the copy and its password in two safe places | 2026-12-25 |
-| The first update | Release 0.1.0 and then a small 0.1.1, each with the three files from `dist`. 0.1.0 has to find, load and install it; data and settings stay | 2026-12-25 |
+| The first update | Release 0.1.0 and then a small 0.1.1, each with the files from `dist` that `scripts/release.ps1` names. 0.1.0 has to find, load and install it; data and settings stay | 2026-12-25 |
 | With monitoring | The same with the service on: Windows asks once, the history goes on | 2026-12-25 |
 | A damaged file | Change one byte of the exe of a draft release for testing: refused and deleted | 2026-12-25 |
 | Virus scanner | SmartScreen and Defender let the new exe start | 2026-12-25 |
