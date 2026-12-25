@@ -248,6 +248,35 @@
 - **Fix:** `miniz_oxide`, which was already in `Cargo.lock`; now below 1 MB.
 - **Lesson:** look at the real file, its size included, before a new export is called done.
 
+## L-35: silence looked like safety
+
+- **Problem:** at a site without known open ports the security check asked nothing and found nothing wrong.
+- **Fix:** the common ports are asked then. In the script for the file of weaknesses a missing year is an error.
+- **Lesson:** "nothing found" and "nothing looked at" must never look the same. Test every check with no input.
+
+## L-36: after sleep the service could ask a strange network
+
+- **Problem:** for up to 45 s after waking up the service still believed to be at the old site, and could have
+  started a scan or a check there.
+- **Cause:** the last look at the gateway was used, whatever its age.
+- **Fix:** `has_looked`: a scan or a check needs a look at the gateway that is at most 45 s old by the clock of the
+  computer, so sleep makes it too old. A wish of the user waits for the next look and is not lost.
+- **Lesson:** a permission that depends on the place is worth only as much as the age of the last look.
+
+## L-37: the number behind a name is not always its version
+
+- **Problem:** `Apache-Coyote/1.1` was read as Tomcat 1.1, which fits hundreds of weaknesses.
+- **Cause:** Coyote is a part of Tomcat with a number of its own.
+- **Fix:** Tomcat without a version. It was found only when the names were set against those of the NVD.
+- **Lesson:** for every name in `product.rs`, ask what the number behind it counts.
+
+## L-38: small things of phase 4
+
+- Two tests with a folder of the same name: "database is locked". Names of test folders are unique.
+- Windows needs about 2 s to say that a port of 127.0.0.1 is closed; tests with closed ports use few of them.
+- `cisa.gov` answers scripts with 403. Its list is also on its page on GitHub; do not pretend to be a browser.
+- The notes of the user stood in the report for the customer. Ask of every exported text who will read it.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

@@ -1,13 +1,13 @@
 //! The Changes screen: what looked unusual after a scan.
 
-use super::{empty, infra, line};
+use super::{empty, infra, line, security};
 use super::monitor::{incident_look, View};
 use crate::app::{App, Dialog, Handled, Then};
 use crate::i18n::{now, tr, when};
 use crate::infra::short_port;
 use crate::icons::Icon;
 use crate::theme::{self, pal, Kind as Look, Tone};
-use crate::{icons, trf};
+use crate::{icons, issues, trf};
 use bsip_core::device::Device;
 use bsip_core::findings::{Finding, Kind, Severity};
 use super::about::found_text;
@@ -16,6 +16,7 @@ use bsip_core::identify::short_vendor;
 use bsip_core::monitor::incident::Incident;
 use bsip_core::monitor::Goal;
 use bsip_core::oui;
+use bsip_core::security::judge::Issue;
 use bsip_core::site::Site;
 use eframe::egui::{pos2, vec2, CornerRadius, Rect, Sense, Stroke, Ui};
 
@@ -34,6 +35,10 @@ fn icon_of(kind: Kind) -> Icon {
         Kind::LineDown => icons::UNPLUG,
         Kind::PortVlans => icons::VLAN,
         Kind::Firmware => icons::CHIP,
+        Kind::Danger => icons::BUG,
+        Kind::RiskyPort => icons::TERMINAL,
+        Kind::Certificate => icons::CERTIFICATE,
+        Kind::AcceptedDue => icons::CALENDAR,
     }
 }
 
@@ -250,7 +255,16 @@ pub fn describe(
                 trf!("Trước là {}, giờ là {}.", "It was {} and is {} now.", old, new),
             )
         }
+        Kind::Danger | Kind::RiskyPort | Kind::Certificate | Kind::AcceptedDue => {
+            issues::finding_texts(f.kind, (&name, &f.place, &f.detail), now())
+        }
     }
+}
+
+/// The issue behind a finding of the security.
+fn danger_of(f: &Finding) -> Option<Issue> {
+    let kinds = [Kind::Danger, Kind::RiskyPort, Kind::Certificate, Kind::AcceptedDue];
+    issues::of_place(&f.place).filter(|_| kinds.contains(&f.kind)).map(|(issue, _)| issue)
 }
 
 enum Action {
@@ -258,6 +272,7 @@ enum Action {
     /// A switch, and one of its ports.
     Switch(i64, Option<u32>),
     History(Goal),
+    Danger(Issue),
     Done(Handled, String),
 }
 
@@ -349,6 +364,9 @@ impl App {
                 self.attempt(Then::Infra(infra::View::Switch(gear, port)));
             }
             Some(Action::History(goal)) => self.attempt(Then::Watch(View::History(goal))),
+            Some(Action::Danger(issue)) => {
+                self.attempt(Then::Shield(security::View::Issue(issue)));
+            }
             Some(Action::Done(what, title)) => {
                 self.dialog = Some(Dialog::Handle { what, title, note: String::new() });
             }
@@ -406,6 +424,9 @@ impl App {
                 Entry::Finding(f) if self.port_of(&f.finding).is_some() => {
                     tr("Xem trên switch", "Show at switch")
                 }
+                Entry::Finding(f) if danger_of(&f.finding).is_some() => {
+                    tr("Xem cách sửa", "Show repair")
+                }
                 _ => tr("Xem thiết bị", "Show device"),
             };
             let show = ui.add(theme::button(Look::Secondary, label)).clicked();
@@ -413,7 +434,10 @@ impl App {
                 Entry::Finding(f) => {
                     let goal = match self.port_of(&f.finding) {
                         Some((gear, port)) => Action::Switch(gear, port),
-                        None => Action::Show(f.finding.device),
+                        None => match danger_of(&f.finding) {
+                            Some(issue) => Action::Danger(issue),
+                            None => Action::Show(f.finding.device),
+                        },
                     };
                     (Handled::Finding(f.id), goal)
                 }
@@ -528,7 +552,8 @@ mod tests {
             let (detail, place) = ("1".into(), String::new());
             let f = Finding { kind, device: 1, ip: device.ip, detail, place };
             let (title, text) = describe(&f, std::slice::from_ref(&device), None, None);
-            assert!(title.contains("PC-KHO") || title.contains("192.168.1.7"), "{title}");
+            let both = format!("{title} {text}");
+            assert!(both.contains("PC-KHO") || both.contains("192.168.1.7"), "{both}");
             assert!(text.len() > 10, "{text}");
             // A device that was deleted must not break the list.
             describe(&f, &[], None, None);

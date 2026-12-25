@@ -36,6 +36,7 @@ pub struct Draft {
     quiet_from: String,
     quiet_to: String,
     internet: String,
+    safety_at: String,
 }
 
 impl Draft {
@@ -45,6 +46,7 @@ impl Draft {
             quiet_from: clock_text(w.monitor.quiet_from),
             quiet_to: clock_text(w.monitor.quiet_to),
             internet: w.monitor.internet.to_string(),
+            safety_at: clock_text(w.monitor.safety_at),
         }
     }
 
@@ -53,6 +55,10 @@ impl Draft {
         let wrong = tr("Giờ yên lặng cần dạng 22:00.", "Quiet hours look like 22:00.");
         setup.monitor.quiet_from = read_clock(&self.quiet_from).ok_or(wrong)?;
         setup.monitor.quiet_to = read_clock(&self.quiet_to).ok_or(wrong)?;
+        setup.monitor.safety_at = read_clock(&self.safety_at).ok_or(tr(
+            "Giờ kiểm tra bảo mật cần dạng 12:00.",
+            "The time of the security check looks like 12:00.",
+        ))?;
         let internet = self.internet.trim().parse::<std::net::Ipv4Addr>().ok();
         let one = |ip: &std::net::Ipv4Addr| {
             !(ip.is_multicast() || ip.is_broadcast() || ip.is_unspecified() || ip.is_loopback())
@@ -180,6 +186,18 @@ fn notice_texts(kind: Notice) -> (&'static str, &'static str) {
             tr("Cổng có nhiều gói hỏng", "A port with many damaged packets"),
             tr("Hơn 1.000 gói trong 24 giờ", "More than 1,000 packets in 24 hours"),
         ),
+        Notice::Danger => (tr("Có vấn đề nghiêm trọng mới", "A new critical problem"), ""),
+        Notice::Certificate => (
+            tr("Chứng chỉ sắp hết hạn", "A certificate ends soon"),
+            tr("Trước 30 ngày và trước 7 ngày", "30 days and 7 days before"),
+        ),
+        Notice::RiskyPort => (
+            tr("Có cổng rủi ro mới mở", "A new risky port is open"),
+            "Telnet, FTP, VNC, Remote Desktop",
+        ),
+        Notice::AcceptedDue => {
+            (tr("Đến hẹn xem lại rủi ro", "An accepted risk is to be looked at again"), "")
+        }
     }
 }
 
@@ -246,6 +264,7 @@ impl App {
                 self.setup_left(&mut columns[0], &mut draft);
                 setup_right(&mut columns[1], &mut draft);
                 setup_switches(&mut columns[1], &mut draft, self.data.infra.uses.len());
+                setup_security(&mut columns[1], &mut draft);
                 let ui = &mut columns[1];
                 let changed = draft != saved && !self.monitor_ui.saving;
                 let read = draft.read();
@@ -398,7 +417,7 @@ fn setup_right(ui: &mut Ui, draft: &mut Draft) {
     let m = &mut draft.setup.monitor;
     group(ui, tr("Báo cho tôi khi", "Tell me about"), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        for kind in Notice::ALL.into_iter().filter(|k| !k.is_of_switches()) {
+        for kind in Notice::ALL.into_iter().filter(|k| !k.is_of_switches() && !k.is_of_security()) {
             notice_line(ui, kind, &mut m.kinds);
         }
         ui.add_space(4.0);
@@ -479,6 +498,54 @@ fn setup_switches(ui: &mut Ui, draft: &mut Draft, count: usize) {
             notice_line(ui, kind, &mut m.kinds);
         }
     });
+}
+
+/// The check of the security by the service, and what is told about it.
+fn setup_security(ui: &mut Ui, draft: &mut Draft) {
+    let m = &mut draft.setup.monitor;
+    group(ui, tr("Bảo mật", "Security"), |ui| {
+        let name = tr("Kiểm tra bảo mật theo lịch", "Check the security regularly");
+        let about = tr(
+            "Tắt sẵn. Chỉ chạy khi máy đang ở đúng địa điểm",
+            "Off at first. Only while the computer is at the site",
+        );
+        setting(ui, name, about, |ui| {
+            theme::toggle(ui, &mut m.safety);
+        });
+        ui.add_enabled_ui(m.safety, |ui| {
+            let about = tr(
+                "Chọn giờ thiết bị đang bật nhưng ít người dùng",
+                "A time when devices are on but hardly used",
+            );
+            setting(ui, tr("Lịch", "When"), about, |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(theme::code_input(&mut draft.safety_at, "12:00", 68.0));
+                let days: Vec<(u8, String)> = (0..7).map(|d| (d, day_long(d))).collect();
+                if let Some(day) = theme::select(ui, "safety-day", 112.0, m.safety_day, &days) {
+                    m.safety_day = day;
+                }
+            });
+            let text = tr(
+                "Chỉ bật khi chủ mạng đã cho phép kiểm tra bảo mật ở đây.",
+                "Only with the permission of the owner of the network.",
+            );
+            theme::note(ui, text);
+        });
+        ui.add_space(4.0);
+        theme::field_label(ui, tr("Báo cho tôi khi", "Tell me about"));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for kind in Notice::ALL.into_iter().filter(|k| k.is_of_security()) {
+            notice_line(ui, kind, &mut m.kinds);
+        }
+    });
+}
+
+/// `Thứ 2`, `Chủ nhật`
+fn day_long(day: u8) -> String {
+    let words = day_words(day);
+    let mut letters = words.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    first + letters.as_str()
 }
 
 /// Minutes of a day that can be typed.

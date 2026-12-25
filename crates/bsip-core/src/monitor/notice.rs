@@ -22,10 +22,15 @@ pub enum Kind {
     VlanChanged,
     Moved,
     PortErrors,
+    /// A new danger that is critical.
+    Danger,
+    Certificate,
+    RiskyPort,
+    AcceptedDue,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 17] = [
         Kind::NewDevice,
         Kind::NotAllowed,
         Kind::Lost,
@@ -39,6 +44,10 @@ impl Kind {
         Kind::VlanChanged,
         Kind::Moved,
         Kind::PortErrors,
+        Kind::Danger,
+        Kind::Certificate,
+        Kind::RiskyPort,
+        Kind::AcceptedDue,
     ];
 
     /// The name in the database. Never change one.
@@ -57,6 +66,10 @@ impl Kind {
             Kind::VlanChanged => "vlan_changed",
             Kind::Moved => "moved",
             Kind::PortErrors => "port_errors",
+            Kind::Danger => "danger",
+            Kind::Certificate => "certificate",
+            Kind::RiskyPort => "risky_port",
+            Kind::AcceptedDue => "accepted_due",
         }
     }
 
@@ -65,7 +78,8 @@ impl Kind {
     }
 
     pub fn is_on_at_first(self) -> bool {
-        !matches!(self, Kind::WrongVlan | Kind::Slow | Kind::Moved | Kind::PortErrors)
+        use Kind::{AcceptedDue, Moved, PortErrors, Slow, WrongVlan};
+        !matches!(self, WrongVlan | Slow | Moved | PortErrors | AcceptedDue)
     }
 
     /// What a finding of a scan is told as. Another MAC address with DHCP is not worth a notice.
@@ -81,8 +95,18 @@ impl Kind {
             findings::Kind::PortVlans => Some(Kind::VlanChanged),
             findings::Kind::Moved => Some(Kind::Moved),
             findings::Kind::PortErrors => Some(Kind::PortErrors),
+            findings::Kind::Danger => Some(Kind::Danger),
+            findings::Kind::Certificate => Some(Kind::Certificate),
+            findings::Kind::RiskyPort => Some(Kind::RiskyPort),
+            findings::Kind::AcceptedDue => Some(Kind::AcceptedDue),
             findings::Kind::MacChanged | findings::Kind::Firmware => None,
         }
+    }
+
+    /// Is it found by the checks of the security?
+    pub fn is_of_security(self) -> bool {
+        use Kind::{AcceptedDue, Certificate, Danger, RiskyPort};
+        matches!(self, AcceptedDue | Certificate | Danger | RiskyPort)
     }
 
     /// Is it about switches, and needs them to be read?

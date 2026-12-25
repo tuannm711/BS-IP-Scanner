@@ -223,6 +223,9 @@ impl Store {
                 kinds: kinds.split(',').filter_map(notice::Kind::from_code).collect(),
                 gear: r.get("gear")?,
                 gear_every: r.get("gear_every")?,
+                safety: r.get("safety")?,
+                safety_day: r.get("safety_day")?,
+                safety_at: r.get("safety_at")?,
             })
         });
         Ok(found.optional()?.unwrap_or_default().clamped())
@@ -233,7 +236,7 @@ impl Store {
         let kinds: Vec<&str> = m.kinds.iter().map(|k| k.code()).collect();
         self.db.execute(
             "INSERT OR REPLACE INTO monitor
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 site,
                 m.on,
@@ -246,7 +249,10 @@ impl Store {
                 m.quiet_to,
                 kinds.join(","),
                 m.gear,
-                m.gear_every
+                m.gear_every,
+                m.safety,
+                m.safety_day,
+                m.safety_at
             ],
         )?;
         Ok(())

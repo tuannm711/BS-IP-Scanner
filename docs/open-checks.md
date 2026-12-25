@@ -50,6 +50,20 @@ SNMP was only tried with made-up devices. Ask the owner of the network first; th
 | Reading by the service | Monitoring on, wait for two readings; unplug a line between switches where nobody is disturbed: one notice | 2026-12-25 |
 | The files | Print the PDF on A3 or A4, open the Excel file | 2026-12-25 |
 
+## Security checks
+
+They were only tried with 127.0.0.1 and made-up devices. Ask the owner of the network first.
+
+| Check | How | Added |
+|---|---|---|
+| A real site | Check the devices that are on. Compare ten services, two certificates and every critical entry with the devices themselves; nothing may stop working | 2026-12-25 |
+| Fragile devices | Watch a printer and a camera during the check: the printer prints nothing, the camera keeps its picture | 2026-12-25 |
+| Another network | At another site the check refuses to start and says why | 2026-12-25 |
+| The first file of weaknesses | After the key exists: `scripts/make-flaws.ps1`, then a pre-release with the tag `data` and both files. "Cập nhật dữ liệu" must fetch it. Compare five weaknesses with nvd.nist.gov. Again about once a month | 2026-12-25 |
+| From a file | Take `BSIPFlaws.dat` on a stick to a computer without internet, "Lấy từ tệp"; one changed byte: refused | 2026-12-25 |
+| By the service | Turn the weekly check on, wait for it: the result is there, and one notice when something critical is new | 2026-12-25 |
+| The report | Print the PDF, open the Excel file, once with and once without names and addresses | 2026-12-25 |
+
 ## Updates
 
 Nothing was released yet, so the way from one version to the next was only tried with a made-up GitHub.

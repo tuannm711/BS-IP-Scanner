@@ -3,6 +3,8 @@
 
 use crate::attach;
 use crate::book::{self, Ask, News as BookNews, Shared};
+use crate::checking::{self, Order};
+use crate::flaws;
 use crate::i18n::{now, tr};
 use crate::infra::Infra;
 use crate::measure::{self, News};
@@ -14,6 +16,7 @@ use crate::service::watch::{Post, SendError};
 use crate::service::secret::{self, Purpose};
 use crate::service::{switch, tray::GO};
 use crate::settings::Settings;
+use crate::shield::{self, Shield};
 use crate::update::{self, Shop, Version};
 use crate::watching::{History, ServiceNow, Setup, Watching};
 use bsip_core::identify::Identity;
@@ -24,10 +27,12 @@ use bsip_core::infra::map::{Node, Record};
 use bsip_core::mac::Mac;
 use bsip_core::monitor::{Goal, Hours};
 use bsip_core::scan::{self, Clues, Host, ScanOptions, StopFlag};
+use bsip_core::security::judge::{Danger, Issue};
+use bsip_core::security::known::Known;
 use bsip_core::site::Site;
 use bsip_core::store::{
-    Access, HandledFinding, OpenFinding, ScanLine, Sighting, SiteNumbers, Store, StoreError,
-    Summary,
+    Access, HandledFinding, OpenFinding, ScanLine, Sighting, SiteNumbers, Status, Store,
+    StoreError, Summary,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,6 +49,8 @@ const CLAIM_EVERY: i64 = 10;
 /// Seconds between two readings of the strips, with and without something new.
 const SHOW_EVERY: i64 = 10;
 const SHOW_AT_LEAST: i64 = 60;
+/// Seconds after which a site is judged again when it is opened: certificates come to their end.
+const JUDGE_EVERY: i64 = 3_600;
 
 pub use crate::run::{End, Finish, Live};
 
@@ -83,6 +90,21 @@ enum Cmd {
     SwitchesTold(i64, Vec<(i64, Answer)>),
     SaveRecord(i64, Box<NewRecord>),
     DeleteRecord(i64, i64),
+    /// Asks the services of all devices, or only of these, what they are.
+    Check(i64, Option<Vec<i64>>, Order, StopFlag),
+    /// The computer is at the site, or it is not.
+    CheckMay(Box<Check>, Result<(), Refusal>),
+    /// What one device told.
+    CheckTold(Box<Check>, checking::Answer),
+    /// The end. Is the network still there, and how many devices answered?
+    CheckEnded(Box<Check>, bool, usize),
+    /// The user lives with these dangers until a day, for a reason.
+    Accept(i64, Vec<Danger>, String, i64),
+    Unaccept(i64, i64),
+    SaveDangerNote(i64, Issue, String),
+    /// Opens the file of known weaknesses, and what was in it.
+    OpenFlaws,
+    Flaws(Option<Arc<Known>>),
     /// Something outside of the database may have changed.
     LookAgain,
     Close,
@@ -121,6 +143,29 @@ pub enum ReadNews {
     Refused(Refusal),
 }
 
+/// A check of the security that is on its way.
+#[derive(Clone)]
+struct Check {
+    /// In the database; None when only some devices are asked.
+    id: Option<i64>,
+    site: i64,
+    only: Option<Vec<i64>>,
+    order: Order,
+    stop: StopFlag,
+}
+
+/// How far a check of the security is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckNews {
+    /// So many devices are asked.
+    Begun(usize),
+    /// So many are done. The last one had so many services, dangers and certificates.
+    Told { done: usize, services: usize, dangers: usize, certificates: usize },
+    /// It is over, and so many things are new.
+    Ended { new: usize, stopped: bool, lost: bool },
+    Refused(Refusal),
+}
+
 /// What was asked of Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asked {
@@ -140,6 +185,7 @@ pub struct SiteData {
     /// Scans that have ended, the newest first.
     pub scans: Vec<ScanLine>,
     pub infra: Arc<Infra>,
+    pub shield: Arc<Shield>,
 }
 
 #[derive(Debug)]
@@ -159,6 +205,10 @@ pub enum Msg {
     Measured(News),
     /// About the switches of this site.
     Reading(i64, ReadNews),
+    /// About the security of this site.
+    Checking(i64, CheckNews),
+    /// About the file of known weaknesses.
+    Flaws(flaws::News),
     Book(BookNews),
     /// The name of the file that was written, nothing when the user left the dialog.
     Exported(Result<Option<String>, String>),
@@ -251,6 +301,8 @@ impl Worker {
             service: None,
             shown: 0,
             old: false,
+            known: None,
+            judged: HashMap::new(),
         };
         let thread = std::thread::spawn(move || match open(&path) {
             Ok((store, start)) => {
@@ -394,6 +446,59 @@ impl Worker {
     pub fn clean_up(&self, folder: PathBuf) {
         let own = self.outside.own.clone();
         self.beside(move |shop, _| update::clean_up(shop.exe(), &[folder, own]));
+    }
+
+    /// Looks for a newer file of known weaknesses; [`Msg::Flaws`] brings this and what follows.
+    pub fn check_flaws(&self) {
+        self.beside(|shop, out| {
+            out.send(Msg::Flaws(flaws::News::Checked(flaws::ask(shop))));
+        });
+    }
+
+    pub fn fetch_flaws(&self, folder: PathBuf) -> StopFlag {
+        let stop = StopFlag::default();
+        let (stopped, tx) = (stop.clone(), self.tx.clone());
+        self.beside(move |shop, out| {
+            let shown = std::cell::Cell::new(Instant::now());
+            let tell = |have| {
+                if shown.get().elapsed() > Duration::from_millis(100) {
+                    shown.set(Instant::now());
+                    out.send(Msg::Flaws(flaws::News::Loaded(have)));
+                }
+            };
+            let done = flaws::fetch(shop, &folder, &stopped, tell);
+            let _ = tx.send(Cmd::OpenFlaws);
+            out.send(Msg::Flaws(flaws::News::Fetched(done)));
+        });
+        stop
+    }
+
+    /// Asks the user for a file that somebody else fetched. Nothing is told when they leave it.
+    pub fn import_flaws(&self, files: rfd::FileDialog, folder: PathBuf) {
+        let tx = self.tx.clone();
+        self.beside(move |shop, out| {
+            let Some(from) = files.pick_file() else { return };
+            let done = flaws::import(shop, &folder, &from);
+            let _ = tx.send(Cmd::OpenFlaws);
+            out.send(Msg::Flaws(flaws::News::Fetched(done)));
+        });
+    }
+
+    /// Asks all devices that are online, or only these, what their services are.
+    /// [`Msg::Checking`] tells the rest. Set the flag to stop.
+    pub fn check(&self, site: i64, only: Option<Vec<i64>>, order: Order) -> StopFlag {
+        let stop = StopFlag::default();
+        self.send(Cmd::Check(site, only, order, stop.clone()));
+        stop
+    }
+    pub fn accept(&self, site: i64, dangers: Vec<Danger>, reason: String, until: i64) {
+        self.send(Cmd::Accept(site, dangers, reason, until));
+    }
+    pub fn unaccept(&self, site: i64, accepted: i64) {
+        self.send(Cmd::Unaccept(site, accepted));
+    }
+    pub fn save_danger_note(&self, site: i64, issue: Issue, text: String) {
+        self.send(Cmd::SaveDangerNote(site, issue, text));
     }
 
     pub fn shop(&self) -> &dyn Shop {
@@ -604,10 +709,15 @@ struct Keeper {
     /// When the window got the strips, and whether there is something newer.
     shown: i64,
     old: bool,
+    /// The file of known weaknesses.
+    known: Option<Arc<Known>>,
+    /// When the sites were judged last.
+    judged: HashMap<i64, i64>,
 }
 
 impl Keeper {
     fn run(&mut self, mut data: Data, book: &Shared, commands: &Receiver<Cmd>) {
+        self.open_flaws(data.folder());
         let mut next = Instant::now();
         loop {
             let wait = next.saturating_duration_since(Instant::now());
@@ -615,6 +725,10 @@ impl Keeper {
                 Ok(Cmd::Close) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(Cmd::TurnOn(site)) => self.turn_on(&mut data, site),
                 Ok(Cmd::TurnOff { only, delete }) => self.turn_off(&mut data, only, delete),
+                Ok(Cmd::OpenFlaws) => {
+                    self.open_flaws(data.folder());
+                    Ok(())
+                }
                 Ok(Cmd::Book(ask)) => data.store().map(|store| self.profiles(store, book, *ask)),
                 Ok(cmd) => data.store().and_then(|store| self.handle(store, cmd)),
                 Err(RecvTimeoutError::Timeout) => Ok(()),
@@ -631,6 +745,41 @@ impl Keeper {
         if let Some(store) = data.store.filter(|_| self.claimed.is_some()) {
             let _ = store.release_scan();
         }
+    }
+
+    /// The file is big, so it is opened on a thread of its own.
+    fn open_flaws(&self, folder: PathBuf) {
+        let (shop, tx) = (self.outside.shop.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Cmd::Flaws(flaws::load(shop.as_ref(), &folder)));
+        });
+    }
+
+    /// What to compare with. The user can turn it off.
+    fn known(&self, store: &Store) -> Option<Arc<Known>> {
+        let off = store.setting("flaws_compare").ok().flatten().is_some_and(|v| v == "0");
+        self.known.clone().filter(|_| !off)
+    }
+
+    /// Looks for new dangers without asking anybody, when nobody did it lately. At a site that
+    /// the service watches it is left to the service, which also tells.
+    fn judge(&mut self, store: &mut Store, site: i64, again: bool) -> Result<(), StoreError> {
+        let now = now();
+        let before = self.judged.get(&site).is_some_and(|t| (now - t).abs() < JUDGE_EVERY);
+        if before && !again || self.is_watched(site) {
+            return Ok(());
+        }
+        self.judged.insert(site, now);
+        let known = self.known(store);
+        if !shield::settle(store, site, known.as_deref(), now)?.is_empty() {
+            self.send_sites(store)?;
+        }
+        Ok(())
+    }
+
+    fn is_watched(&self, site: i64) -> bool {
+        use crate::service::control::Status::Running;
+        self.service.as_ref().is_some_and(|s| s.status == Running && s.on.contains(&site))
     }
 
     /// Tells the window what the service did in the meantime.
@@ -787,8 +936,80 @@ impl Keeper {
         match cmd {
             // The loop does these itself.
             Cmd::Close | Cmd::Book(_) | Cmd::TurnOn(_) | Cmd::TurnOff { .. } => {}
+            Cmd::OpenFlaws => {}
+            Cmd::Flaws(known) => {
+                let day = known.as_ref().map(|k| k.date.clone());
+                let is_new = day != self.known.as_ref().map(|k| k.date.clone());
+                self.known = known;
+                self.out.send(Msg::Flaws(flaws::News::Here(day)));
+                if is_new && self.site != 0 {
+                    self.judge(store, self.site, true)?;
+                    self.send_data(store, self.site)?;
+                }
+            }
+            Cmd::Check(site, only, order, stop) => {
+                let found = store.sites()?.into_iter().find(|s| s.id == site);
+                let check = Box::new(Check { id: None, site, only, order, stop });
+                let Some(found) = found.filter(|_| self.claim(store)) else { return Ok(()) };
+                let (tx, network) = (self.tx.clone(), self.outside.network.clone());
+                std::thread::spawn(move || {
+                    let may = reading::may_ask(network.as_ref(), &found);
+                    let _ = tx.send(Cmd::CheckMay(check, may));
+                });
+            }
+            Cmd::CheckMay(check, Err(refusal)) => {
+                self.release(store);
+                self.out.send(Msg::Checking(check.site, CheckNews::Refused(refusal)));
+            }
+            Cmd::CheckMay(check, Ok(())) => {
+                let site = check.site;
+                let begun = self.begin_check(store, *check);
+                if begun.is_err() {
+                    self.release(store);
+                    let end = CheckNews::Ended { new: 0, stopped: true, lost: false };
+                    self.out.send(Msg::Checking(site, end));
+                }
+                begun?;
+            }
+            Cmd::CheckTold(check, answer) => {
+                checking::keep(store, check.site, answer, check.order.topics, now())?;
+            }
+            Cmd::CheckEnded(check, there, devices) => {
+                self.release(store);
+                let (site, stopped) = (check.site, check.stop.is_set());
+                let status = if stopped { Status::Stopped } else { Status::Complete };
+                let ended = check.id.map(|id| store.finish_safety(id, status, devices, now()));
+                let known = self.known(store);
+                let new = shield::settle(store, site, known.as_deref(), now());
+                self.judged.insert(site, now());
+                // The window waits for this message, also when saving failed.
+                let count = new.as_ref().map_or(0, Vec::len);
+                let end = CheckNews::Ended { new: count, stopped, lost: !there };
+                self.out.send(Msg::Checking(site, end));
+                ended.unwrap_or(Ok(()))?;
+                new?;
+                self.send_data(store, site)?;
+                self.send_sites(store)?;
+            }
+            Cmd::Accept(site, dangers, reason, until) => {
+                store.accept(&dangers, &reason, until, now())?;
+                self.send_data(store, site)?;
+            }
+            Cmd::Unaccept(site, accepted) => {
+                store.unaccept(accepted)?;
+                self.send_data(store, site)?;
+            }
+            Cmd::SaveDangerNote(site, issue, text) => {
+                store.save_danger_note(site, issue, &text)?;
+                self.send_data(store, site)?;
+            }
             Cmd::Load(site) => {
                 self.site = site;
+                if self.service.is_none() {
+                    self.send_service(store)?;
+                }
+                // Trouble with it is no reason to show nothing.
+                let _ = self.judge(store, site, false);
                 self.send_data(store, site)?;
                 self.send_monitor(store)?;
             }
@@ -970,6 +1191,40 @@ impl Keeper {
         Ok(())
     }
 
+    /// Asks the devices on threads of their own. Every answer is saved as it comes.
+    fn begin_check(&self, store: &Store, mut check: Check) -> Result<(), StoreError> {
+        let site = check.site;
+        let jobs = checking::jobs(store, site, check.only.as_deref(), check.order)?;
+        if check.only.is_none() {
+            check.id = Some(store.begin_safety(site, now())?);
+        }
+        let (tx, out) = (self.tx.clone(), self.out.clone());
+        let network = self.outside.network.clone();
+        std::thread::spawn(move || {
+            let tell = |news| out.send(Msg::Checking(site, news));
+            tell(CheckNews::Begun(jobs.len()));
+            let mut devices = 0;
+            let there = checking::ask(network.as_ref(), &jobs, check.order, &check.stop, |done, a| {
+                let count = |of: &dyn Fn(&checking::Answer) -> usize| a.as_ref().map_or(0, of);
+                let has = |s: &&bsip_core::security::Service| {
+                    s.tls.as_ref().is_some_and(|t| t.certificate.is_some())
+                };
+                tell(CheckNews::Told {
+                    done,
+                    services: count(&|a| a.services.len()),
+                    dangers: count(&|a| shield::count_of(a, now())),
+                    certificates: count(&|a| a.services.iter().filter(has).count()),
+                });
+                if let Some(answer) = a {
+                    devices += 1;
+                    let _ = tx.send(Cmd::CheckTold(Box::new(check.clone()), answer));
+                }
+            });
+            let _ = tx.send(Cmd::CheckEnded(Box::new(check), there, devices));
+        });
+        Ok(())
+    }
+
     /// Asks switches on a thread of its own, when the computer is at the site.
     fn read_switches(
         &self,
@@ -1011,10 +1266,13 @@ impl Keeper {
     fn send_data(&self, store: &Store, site: i64) -> Result<(), StoreError> {
         let (devices, picture) = (store.devices(site)?, store.picture(site)?);
         let identities = identities(store, site, &devices, &picture)?;
+        let seen = (&devices[..], &picture[..], &identities);
+        let shield = Shield::load(store, site, seen, self.known(store).as_deref(), now())?;
         let infra = Infra::with(store, site, (&devices, &picture, &identities), now())?;
         self.out.send(Msg::Data(Box::new(SiteData {
             site,
             infra: Arc::new(infra),
+            shield: Arc::new(shield),
             identities,
             devices,
             picture,
@@ -1042,6 +1300,7 @@ fn sealed(store: &Store, site: i64, new: NewAccess) -> Result<Option<Access>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bsip_core::win::inspect::{Manner, Outcome};
     use bsip_core::identify::{Clue, Field, Kind, Question};
     use bsip_core::net::Adapter;
     use bsip_core::probe::{Names, PingReply, Prober};
@@ -1063,6 +1322,8 @@ mod tests {
         asked: Arc<AtomicUsize>,
         /// Questions over SNMP.
         read: AtomicUsize,
+        /// Questions to open ports.
+        inspected: AtomicUsize,
     }
     /// Waits so long for an answer, and counts the questions.
     struct FakeProber(Duration, Arc<AtomicUsize>);
@@ -1122,6 +1383,16 @@ mod tests {
             let about = About { name: "SW-MAU".into(), ..About::default() };
             Ok(Reading { about, ..Reading::default() })
         }
+        /// A web page at every device, which asks for a password without encryption.
+        fn inspect(&self, _: Ipv4Addr, port: u16, _: Manner) -> Outcome {
+            self.inspected.fetch_add(1, Ordering::Relaxed);
+            if port != 80 {
+                return Outcome::Closed;
+            }
+            let mut page = bsip_core::security::Service::new(80, bsip_core::security::Kind::Web);
+            page.mark(bsip_core::security::Mark::Login);
+            Outcome::Found(Box::new(page))
+        }
     }
 
     fn outside(folder: &Path, network: Arc<Fake>) -> Outside {
@@ -1174,6 +1445,9 @@ mod tests {
             let site = Site { name: "A".into(), ranges: vec![range], ..Site::default() };
             self.worker().save_site(site);
             self.wait(|m| if let Msg::SiteSaved(id) = m { Some(id) } else { None })
+        }
+        fn store(&self) -> Store {
+            Store::open_as(&self.folder.join("data.db"), Owner::Service).unwrap()
         }
         fn data(&self) -> SiteData {
             self.wait(|m| if let Msg::Data(d) = m { Some(*d) } else { None })
@@ -1415,6 +1689,62 @@ mod tests {
         assert!(store.monitored().unwrap().is_empty());
         t.worker().load(site);
         assert_eq!(t.data().devices.len(), 5, "and back");
+    }
+
+    #[test]
+    fn the_security_is_checked_at_its_site_only() {
+        use bsip_core::security::judge::Issue;
+        let t = Test::new("security", false);
+        let site = t.site();
+        t.worker().scan(site, options(&[80]));
+        let device = t.data().devices[1].id;
+        t.end();
+        let news = || {
+            t.wait(|m| match m {
+                Msg::Checking(_, n @ (CheckNews::Ended { .. } | CheckNews::Refused(_))) => Some(n),
+                Msg::Failed(e) => panic!("{e}"),
+                _ => None,
+            })
+        };
+        let of = |mac: Option<u8>| Site {
+            id: site,
+            name: "A".into(),
+            gateway_ip: mac.map(|_| ip(1)),
+            gateway_mac: mac.map(|n| Mac([0, 0x1D, 0xAA, 0, 0, n])),
+            ..Site::default()
+        };
+        for (mac, refusal) in [(None, Refusal::Unclear), (Some(9), Refusal::Elsewhere)] {
+            t.worker().save_site(of(mac));
+            t.worker().check(site, None, Order::default());
+            assert_eq!(news(), CheckNews::Refused(refusal));
+        }
+        assert_eq!(t.fake.inspected.load(Ordering::Relaxed), 0);
+        assert!(!t.store().other_scans(now()).unwrap(), "a refused check claims nothing");
+
+        t.worker().save_site(of(Some(1)));
+        t.worker().check(site, None, Order::default());
+        assert!(matches!(news(), CheckNews::Ended { stopped: false, lost: false, .. }));
+        let shield = t.data().shield;
+        assert_eq!((shield.checks.len(), shield.told.len()), (1, 5));
+        let open = shield.open(now());
+        let page = open[&Issue::PlainPage].iter().map(|d| (*d).clone()).collect::<Vec<_>>();
+        assert_eq!(page.len(), 5);
+
+        let one = page.iter().filter(|d| d.device == device).cloned().collect();
+        t.worker().accept(site, one, "until spring".into(), now() + 1_000);
+        let shield = t.data().shield;
+        assert_eq!(shield.open(now())[&Issue::PlainPage].len(), 4);
+        assert_eq!(shield.open(now() + 2_000)[&Issue::PlainPage].len(), 5, "it comes back");
+        t.worker().unaccept(site, shield.accepted[0].id);
+        assert!(t.data().shield.accepted.is_empty());
+        t.worker().save_danger_note(site, Issue::PlainPage, "ask Lan".into());
+        assert_eq!(t.data().shield.notes[&Issue::PlainPage], "ask Lan");
+
+        // A look at one device is no check of the site.
+        t.worker().check(site, Some(vec![device]), Order::default());
+        news();
+        assert_eq!(t.data().shield.checks.len(), 1);
+        assert!(!t.store().other_scans(now()).unwrap(), "the claim is given back");
     }
 
     #[test]

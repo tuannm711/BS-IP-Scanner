@@ -312,6 +312,7 @@ impl App {
 
         let mut watch = None;
         let mut wish = None;
+        let mut danger = None;
         theme::page(ui, inner, "form", |ui| {
             let width = ui.available_width();
             let (label, tone) = theme::state_badge(row.state);
@@ -370,6 +371,10 @@ impl App {
             }
             wish = place_card(ui, &self.data.infra, device.id);
             if !self.data.infra.is_empty() {
+                ui.add_space(4.0);
+            }
+            danger = self.security_card(ui, device.id);
+            if self.data.shield.checked.contains_key(&device.id) {
                 ui.add_space(4.0);
             }
             let title = tr("Thông tin bạn ghi", "What you know");
@@ -435,6 +440,9 @@ impl App {
                 self.worker.delete_record(self.settings.site, record);
             }
             None => {}
+        }
+        if let Some(wish) = danger {
+            self.security_wish(device.id, wish);
         }
         match watch {
             Some(Watching::History) => {

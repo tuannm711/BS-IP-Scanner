@@ -109,6 +109,75 @@ fn read(stream: &mut impl Read) -> Option<Vec<u8>> {
     out.starts_with(b"\xFESMB").then_some(out)
 }
 
+/// What a server says about its protocol before anybody logs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Terms {
+    /// The newest version, such as `3.1.1`.
+    pub version: &'static str,
+    /// Nobody can connect without signing.
+    pub must_sign: bool,
+}
+
+/// Offers every version of SMB 2 and 3. The newest one needs a proof of the greeting.
+fn offer_all() -> Vec<u8> {
+    let dialects = [0x0202u16, 0x0210, 0x0300, 0x0302, 0x0311];
+    let mut body = vec![36, 0, dialects.len() as u8, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    body.extend(*b"BS IP Scanner id");
+    // The proof begins at a multiple of eight, counted from the header.
+    let end = 64 + 36 + dialects.len() * 2;
+    let start = end.next_multiple_of(8);
+    body.extend((start as u32).to_le_bytes());
+    body.extend([1, 0, 0, 0]);
+    body.extend(dialects.iter().flat_map(|d| d.to_le_bytes()));
+    body.resize(start - 64, 0);
+    // One hash, SHA-512, and 32 bytes of salt.
+    body.extend([1, 0, 38, 0, 0, 0, 0, 0, 1, 0, 32, 0, 1, 0]);
+    body.extend(*b"BS IP Scanner asks for its terms");
+    message(0, 0, &body)
+}
+
+fn terms_in(reply: &[u8]) -> Option<Terms> {
+    let version = match u16_at(reply, 68)? {
+        0x0202 => "2.0",
+        0x0210 => "2.1",
+        0x0300 => "3.0",
+        0x0302 => "3.0.2",
+        0x0311 => "3.1.1",
+        _ => return None,
+    };
+    Some(Terms { version, must_sign: reply.get(66)? & 2 != 0 })
+}
+
+/// Asks for the terms of SMB 2 and 3.
+pub fn terms(stream: &mut (impl Read + Write)) -> Option<Terms> {
+    stream.write_all(&offer_all()).ok()?;
+    terms_in(&read(stream)?)
+}
+
+/// Does it still speak SMB 1, which is from 1984? Offers nothing else.
+pub fn speaks_smb1(stream: &mut (impl Read + Write)) -> bool {
+    let mut body = b"\xFFSMB\x72".to_vec();
+    body.extend([0, 0, 0, 0, 0x18, 1, 0xC8]);
+    body.extend([0; 12]);
+    body.extend([0xFF, 0xFF, 0xFE, 0xCA, 0, 0, 0, 0]);
+    let dialect = b"\x02NT LM 0.12\0";
+    body.push(0);
+    body.extend((dialect.len() as u16).to_le_bytes());
+    body.extend(dialect);
+    let mut question = (body.len() as u32).to_be_bytes().to_vec();
+    question.extend(body);
+    let mut head = [0; 4];
+    let mut start = [0; 37];
+    let answered = stream.write_all(&question).is_ok()
+        && stream.read_exact(&mut head).is_ok()
+        && stream.read_exact(&mut start[..35]).is_ok();
+    // The number of the chosen version, or 0xFFFF for none.
+    answered
+        && start.starts_with(b"\xFFSMB\x72\0\0\0\0")
+        && start[32] > 0
+        && (start[33], start[34]) == (0, 0)
+}
+
 pub fn talk(stream: &mut (impl Read + Write)) -> Option<Vec<Clue>> {
     stream.write_all(&negotiate()).ok()?;
     read(stream)?;
@@ -167,6 +236,45 @@ mod tests {
             data[i] = 0xFF;
             challenge(&data);
         }
+    }
+
+    #[test]
+    fn the_terms_are_read() {
+        use crate::security::talk::sample::Wire;
+        let reply = |sign: u8, dialect: u16| {
+            let mut body = vec![65, 0, sign, 0];
+            body.extend(dialect.to_le_bytes());
+            body.extend([0; 60]);
+            message(0, 0, &body)
+        };
+        let ask = |data: &[u8]| terms(&mut Wire::new(data));
+        let new = Terms { version: "3.1.1", must_sign: true };
+        assert_eq!(ask(&reply(3, 0x0311)), Some(new));
+        assert_eq!(ask(&reply(1, 0x0202)), Some(Terms { version: "2.0", must_sign: false }));
+        assert_eq!(ask(b"HTTP/1.1 400"), None);
+
+        let old = |chosen: u16| {
+            let mut out = vec![0, 0, 0, 40];
+            out.extend(b"\xFFSMB\x72\0\0\0\0");
+            out.extend([0; 23]);
+            out.push(17);
+            out.extend(chosen.to_le_bytes());
+            out.extend([0; 20]);
+            out
+        };
+        assert!(speaks_smb1(&mut Wire::new(&old(0))));
+        assert!(!speaks_smb1(&mut Wire::new(&old(0xFFFF))));
+        assert!(!speaks_smb1(&mut Wire::new(b"")));
+        assert!(!speaks_smb1(&mut Wire::new(&reply(1, 0x0202))));
+    }
+
+    #[test]
+    fn the_offer_is_put_together_right() {
+        let m = offer_all();
+        assert_eq!(u32::from_be_bytes(m[..4].try_into().unwrap()) as usize, m.len() - 4);
+        let at = u32::from_le_bytes(m[4 + 64 + 28..4 + 64 + 32].try_into().unwrap()) as usize;
+        assert_eq!((at % 8, &m[4 + at..4 + at + 4]), (0, &[1, 0, 38, 0][..]));
+        assert_eq!(m.len(), 4 + at + 8 + 38);
     }
 
     #[test]

@@ -33,6 +33,10 @@ pub struct Monitor {
     /// Read the switches again and again, after so many minutes.
     pub gear: bool,
     pub gear_every: u32,
+    /// Check the security once a week, at a weekday (Monday is 0) and a minute.
+    pub safety: bool,
+    pub safety_day: u8,
+    pub safety_at: u16,
 }
 
 impl Default for Monitor {
@@ -49,6 +53,9 @@ impl Default for Monitor {
             kinds: Kind::ALL.into_iter().filter(|k| k.is_on_at_first()).collect(),
             gear: true,
             gear_every: 30,
+            safety: false,
+            safety_day: 0,
+            safety_at: 12 * 60,
         }
     }
 }
@@ -60,6 +67,8 @@ impl Monitor {
         self.fails = self.fails.clamp(2, 10);
         self.slow_ms = self.slow_ms.clamp(1, 5_000);
         self.gear_every = self.gear_every.clamp(5, 1_440);
+        self.safety_day %= 7;
+        self.safety_at %= schedule::DAY_MINUTES;
         self.quiet_from %= schedule::DAY_MINUTES;
         self.quiet_to %= schedule::DAY_MINUTES;
         self

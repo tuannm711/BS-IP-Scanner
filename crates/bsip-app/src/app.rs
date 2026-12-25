@@ -5,7 +5,7 @@ use crate::i18n::{self, now, tr};
 use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection};
 use crate::screens::{
-    compare, devices, dialogs, infra, monitor, profiles, scan, sites, start, tools,
+    compare, devices, dialogs, infra, monitor, profiles, scan, security, sites, start, tools,
     update,
 };
 use crate::settings::{Settings, Theme};
@@ -15,6 +15,7 @@ use crate::worker::{Asked, End, Live, Msg, Outside, SiteData, Worker};
 use crate::{icons, titlebar, trf, DATA_FILE, NAME};
 use bsip_core::identify::Identity;
 use bsip_core::scan::{Host, Phase, ScanOptions, StopFlag};
+use bsip_core::security::judge::Issue;
 use bsip_core::site::{Presence, Range, Site, Vlan};
 use bsip_core::target::is_internal;
 use bsip_core::store::{SiteNumbers, State, StoreError, Summary};
@@ -33,6 +34,7 @@ pub enum Screen {
     Scan,
     Devices,
     Infra,
+    Security,
     Monitor,
     Changes,
     Tools,
@@ -97,6 +99,17 @@ pub enum Dialog {
     Answers,
     Record(infra::asks::Joint),
     ExportInfra(infra::export::Parts),
+    /// What to check about the security, and whether it is allowed.
+    Check(Box<security::asks::Wish>),
+    /// How far the check is.
+    Checking,
+    AcceptRisk(security::asks::Risk),
+    DangerNote { issue: Issue, text: String },
+    /// What one port of a device said.
+    Service { device: i64, port: u16 },
+    /// The list of known weaknesses.
+    FlawFile,
+    ExportSecurity(security::export::Parts),
     /// A newer version of the app, however far it is.
     Update,
     /// This is the first start of a new version.
@@ -124,6 +137,8 @@ pub enum Then {
     Show(i64),
     /// Go to the switches, to this part.
     Infra(infra::View),
+    /// Go to the security, to this part.
+    Shield(security::View),
     /// Go to monitoring, to this part of it.
     Watch(monitor::View),
     /// Open a customer profile.
@@ -166,6 +181,11 @@ pub struct App {
     /// The switches are asked, or were asked last.
     pub asking: Option<infra::Asking>,
     pub infra_ui: infra::InfraUi,
+    /// A check of the security that runs now.
+    pub guarding: Option<security::Running>,
+    pub security_ui: security::SecurityUi,
+    /// The list of known weaknesses.
+    pub file: security::file::File,
     /// What the last scan found out, until it is saved.
     found: BTreeMap<Ipv4Addr, Arc<Identity>>,
     pub ended: Option<Ended>,
@@ -251,6 +271,9 @@ impl App {
             identifying: false,
             asking: None,
             infra_ui: Default::default(),
+            guarding: None,
+            security_ui: Default::default(),
+            file: Default::default(),
             found: BTreeMap::new(),
             ended: None,
             wanted: None,
@@ -304,6 +327,7 @@ impl App {
         self.compare_ui.on = on;
         self.tools_ui = Default::default();
         self.infra_ui = Default::default();
+        self.security_ui = Default::default();
         self.asking = self.asking.take().filter(|a| a.ended.is_none());
         self.scan_ui.targets = self.site().map(sites::range_text).unwrap_or_default();
         self.rows_old = true;
@@ -342,6 +366,14 @@ impl App {
     pub fn request_scan(&mut self, wanted: Wanted) {
         if self.identifying {
             let text = tr("Đang nhận diện lại, xin chờ một chút.", "Please wait a moment.");
+            self.toast(text, Tone::Neutral);
+            return;
+        }
+        if self.guarding.is_some() {
+            let text = tr(
+                "Đang kiểm tra bảo mật. Hãy quét khi kiểm tra xong.",
+                "The security is being checked. Scan when it is done.",
+            );
             self.toast(text, Tone::Neutral);
             return;
         }
@@ -446,6 +478,8 @@ impl App {
                 Msg::Reading(site, news) => self.reading_news(site, news),
                 Msg::Service(service) => self.got_service(*service),
                 Msg::Update(news) => self.update_news(news),
+                Msg::Checking(site, news) => self.check_news(site, news),
+                Msg::Flaws(news) => self.file_news(news),
                 Msg::Watching(w) if w.site == self.settings.site => {
                     self.watching = *w;
                     self.monitor_ui.came();
@@ -461,6 +495,7 @@ impl App {
                 Msg::Busy => {
                     self.running = None;
                     self.identifying = false;
+                    self.end_check();
                     self.rows_old = true;
                     let text = tr(
                         "Dịch vụ nền đang quét. Hãy thử lại khi nó xong.",
@@ -701,6 +736,10 @@ impl App {
                 self.go(Screen::Infra);
                 self.show_infra(view);
             }
+            Then::Shield(view) => {
+                self.go(Screen::Security);
+                self.show_security(view);
+            }
             Then::Watch(view) => {
                 self.go(Screen::Monitor);
                 self.monitor_ui.view = view;
@@ -788,6 +827,7 @@ impl App {
             }
         }
         self.keep_updated();
+        self.keep_file();
         self.sync_settings(ctx);
         self.refresh_rows();
         let had_question = self.keep_book(ctx);
@@ -802,6 +842,7 @@ impl App {
             Screen::Scan => self.scan_screen(ui),
             Screen::Devices => self.devices_screen(ui),
             Screen::Infra => self.infra_screen(ui),
+            Screen::Security => self.security_screen(ui),
             Screen::Monitor => self.monitor_screen(ui),
             Screen::Changes => self.changes_screen(ui),
             Screen::Tools => self.tools_screen(ui),
@@ -864,6 +905,7 @@ impl App {
                 (S::Scan, icons::SCAN, Tile::Violet, tr("Quét mạng", "Scan"), 0),
                 (S::Devices, icons::DEVICES, Tile::Blue, tr("Thiết bị", "Devices"), 0),
                 (S::Infra, icons::NETWORK, Tile::Lime, tr("Hạ tầng", "Network"), 0),
+                (S::Security, icons::SECURITY, Tile::Magenta, tr("Bảo mật", "Security"), 0),
                 (S::Monitor, icons::GAUGE, Tile::Orange, tr("Giám sát", "Monitoring"), 0),
                 (S::Changes, icons::BELL, Tile::Yellow, tr("Thay đổi", "Changes"), open),
                 (S::Tools, icons::PULSE, Tile::Teal, tr("Công cụ", "Tools"), 0),
@@ -894,6 +936,7 @@ impl App {
                     S::Monitor => Then::Watch(monitor::View::Overview),
                     // From one switch back to the map.
                     S::Infra => Then::Infra(infra::View::Map),
+                    S::Security => Then::Shield(security::View::Issues),
                     screen => Then::Go(screen),
                 });
             }
@@ -913,6 +956,12 @@ impl App {
                     theme::at(ui, bottom, version_line);
                     return;
                 }
+            }
+            // The lines above matter more in a small window.
+            if ui.cursor().top() > bottom.top() {
+                bottom.min.y = edge.bottom() - 30.0;
+                theme::at(ui, bottom, version_line);
+                return;
             }
             theme::at(ui, bottom, |ui| {
                 let card = Frame::new().fill(p.nav_card).corner_radius(CornerRadius::same(10));
@@ -1085,10 +1134,11 @@ mod tests {
     use bsip_core::store::Store;
     use bsip_core::target::parse_targets;
 
-    const SCREENS: [Screen; 10] = [
+    const SCREENS: [Screen; 11] = [
         Screen::Scan,
         Screen::Devices,
         Screen::Infra,
+        Screen::Security,
         Screen::Monitor,
         Screen::Changes,
         Screen::Tools,
@@ -1106,11 +1156,13 @@ mod tests {
 
     /// A network and a Windows of its own; nothing leaves the test.
     fn outside(folder: &std::path::Path, elsewhere: bool) -> Outside {
+        let shelf = crate::update::made_up::Shelf::new(folder);
+        crate::demo_guard::stock(&shelf, folder, false);
         Outside {
             network: Arc::new(Demo { elsewhere, quick: true }),
             control: Arc::new(Fake::new(folder.join("shared"))),
             post: Arc::new(crate::demo::Nowhere),
-            shop: Arc::new(crate::update::made_up::Shelf::new(folder)),
+            shop: Arc::new(shelf),
             own: folder.into(),
         }
     }
@@ -1734,6 +1786,138 @@ mod tests {
             let rest = rest.replace(['“', '”', '…', '–'], "");
             assert!(!vietnamese(&rest), "{text}");
         }
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        vec![event(true), event(false)]
+    }
+
+    /// The office after two checks, with the list of weaknesses that it loaded itself.
+    fn guarded(name: &str) -> Test {
+        let mut t = filled(name, |file| {
+            crate::demo_gear::fill(file).unwrap();
+            crate::demo_guard::fill(file).unwrap();
+        });
+        t.wait(|a| a.file.is_missing() && a.data.shield.is_checked());
+        assert!(t.app().data.shield.judged.weaknesses.is_empty());
+        t.app().open_file_dialog();
+        t.wait(|a| !a.file.is_missing() || a.file.can_load());
+        t.frame();
+        t.frame_with(key(egui::Key::Enter));
+        t.wait(|a| a.file.day() == Some("2026-12-25"));
+        t.wait(|a| !a.data.shield.judged.weaknesses.is_empty());
+        t.app().dialog = None;
+        t
+    }
+
+    #[test]
+    fn every_view_of_the_security_is_filled_and_english() {
+        use security::View;
+        let mut t = guarded("security");
+        let views = [
+            (View::Issues, vec!["Critical", "Telnet is open", "VNC without a password"]),
+            (View::Services, vec!["GW-VIGOR", "DraySSH 2.0", "Old TLS"]),
+            (View::Certificates, vec!["IN-KETOAN", "Has ended", "RSA 1024"]),
+            (View::Flaws, vec!["CVE-2021-36260", "Hikvision 190120", "Being attacked"]),
+        ];
+        for (view, wanted) in views {
+            t.app().attempt(Then::Shield(view));
+            t.frame();
+            let texts = t.frame();
+            for want in wanted {
+                assert!(texts.iter().any(|x| x.contains(want)), "{want} in {texts:?}");
+            }
+            check_english(t.app(), &texts);
+        }
+        for issue in Issue::ALL {
+            t.app().attempt(Then::Shield(View::Issue(issue)));
+            t.frame();
+            let texts = t.frame();
+            assert!(texts.iter().any(|x| x == "Why it matters"), "{issue:?} {texts:?}");
+            // The note of the user stays as it was typed.
+            let typed = |x: &String| x.starts_with("Hẹn khách") || x.contains("ngoài giờ");
+            let texts: Vec<_> = texts.into_iter().filter(|x| !typed(x)).collect();
+            check_english(t.app(), &texts);
+        }
+        let camera = t.app().rows.iter().find(|r| r.ip.octets()[3] == 34).unwrap().device.unwrap();
+        t.app().attempt(Then::Show(camera));
+        t.frame();
+        let texts = t.frame();
+        check_english(t.app(), &texts);
+        assert!(texts.iter().any(|x| x.contains("used in attacks")), "{texts:?}");
+    }
+
+    #[test]
+    fn the_questions_about_the_security_can_be_read_and_left() {
+        use security::asks::{Risk, Wish};
+        let mut t = guarded("safe-asks");
+        let told = t.app().data.shield.told.clone();
+        let nas = told.iter().find(|s| s.service.system == "Ubuntu").unwrap();
+        let all = [
+            Dialog::Check(Box::default()),
+            Dialog::Check(Box::new(Wish::of(vec![nas.device]))),
+            Dialog::AcceptRisk(Risk::new(Issue::Telnet, "Telnet is open".into())),
+            Dialog::DangerNote { issue: Issue::Telnet, text: String::new() },
+            Dialog::Service { device: nas.device, port: nas.service.port },
+            Dialog::FlawFile,
+            Dialog::ExportSecurity(Default::default()),
+        ];
+        for dialog in all {
+            t.app().dialog = Some(dialog);
+            t.frame();
+            let with = t.frame();
+            check_english(t.app(), &with);
+            t.frame_with(key(egui::Key::Escape));
+            assert!(t.app().dialog.is_none(), "Escape leaves it: {with:?}");
+        }
+        // Nothing begins before the user says that it is allowed.
+        t.app().dialog = Some(Dialog::Check(Box::default()));
+        t.frame();
+        t.frame_with(key(egui::Key::Enter));
+        assert!(t.app().guarding.is_none());
+        let allowed = Wish { allowed: true, ..Wish::of(vec![nas.device]) };
+        t.app().dialog = Some(Dialog::Check(Box::new(allowed)));
+        t.frame();
+        t.frame_with(key(egui::Key::Enter));
+        assert!(t.app().guarding.is_some());
+        // Only one of the two may run.
+        t.app().scan_clicked();
+        assert!(t.app().running.is_none() && t.app().wanted.is_none());
+        let texts = t.frame();
+        check_english(t.app(), &texts);
+        t.wait(|a| a.guarding.is_none());
+        t.wait(|a| a.data.shield.told.len() >= told.len());
+    }
+
+    #[test]
+    fn the_report_can_hide_who_is_who() {
+        let mut t = guarded("report");
+        let (infra, shield) = (t.app().data.infra.clone(), t.app().data.shield.clone());
+        for names in [true, false] {
+            let all = security::export::everything(&infra, &shield, names);
+            assert!(all.contains("Telnet is open") && all.contains("CVE-2021-36260"));
+            assert!(all.contains("OpenSSH 8.9p1") && !all.contains("Hẹn khách"), "no notes");
+            for private in ["CAM-CONG", "192.168.1.", "SW-TANG-1", "nas.congty.local"] {
+                assert_eq!(all.contains(private), names, "{private}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the PDF printer of Windows"]
+    fn the_report_can_be_opened() {
+        let mut t = guarded("paper");
+        let (infra, shield) = (t.app().data.infra.clone(), t.app().data.shield.clone());
+        crate::i18n::set_english(false);
+        let _ = std::fs::remove_file(std::env::temp_dir().join("bsip-security.pdf"));
+        security::export::write_both(&t.ctx, &infra, &shield, &std::env::temp_dir());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use bsip_core::net::Adapter;
 use bsip_core::probe::Prober;
 use bsip_core::scan::StopFlag;
 use bsip_core::site::{Presence, Site};
+use bsip_core::win::inspect::{inspect, Manner, Outcome};
 use bsip_core::snmp::{self, Limits, Login, Session, Trouble, Udp};
 use std::io;
 use std::net::Ipv4Addr;
@@ -17,6 +18,10 @@ pub trait Network: Send + Sync {
     /// Everything a switch or router tells over SNMP. A network of tests has none that answers.
     fn read(&self, _: Ipv4Addr, _: Login, _: &StopFlag) -> Result<Reading, Trouble> {
         Err(Trouble::Silent)
+    }
+    /// Asks an open port what it is. In a network of tests every port is closed.
+    fn inspect(&self, _: Ipv4Addr, _: u16, _: Manner) -> Outcome {
+        Outcome::Closed
     }
 }
 
@@ -34,6 +39,10 @@ impl Network for WindowsNetwork {
     fn read(&self, ip: Ipv4Addr, login: Login, stop: &StopFlag) -> Result<Reading, Trouble> {
         let wire = Udp::new(ip, snmp::PORT).map_err(|_| Trouble::Silent)?;
         read(&mut Session::new(wire, login, Limits::default(), stop.clone()))
+    }
+
+    fn inspect(&self, ip: Ipv4Addr, port: u16, manner: Manner) -> Outcome {
+        inspect(ip, port, manner)
     }
 }
 

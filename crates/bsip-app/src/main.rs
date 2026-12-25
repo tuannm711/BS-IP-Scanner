@@ -4,14 +4,19 @@
 mod app;
 mod attach;
 mod book;
+mod checking;
 mod clip;
 #[cfg(debug_assertions)]
 mod demo;
 #[cfg(debug_assertions)]
 mod demo_gear;
+#[cfg(debug_assertions)]
+mod demo_guard;
+mod flaws;
 mod i18n;
 mod icons;
 mod infra;
+mod issues;
 mod json;
 mod logo;
 mod measure;
@@ -28,6 +33,7 @@ mod screens;
 mod service;
 mod settings;
 mod sheet;
+mod shield;
 #[cfg(debug_assertions)]
 mod shot;
 mod theme;
@@ -153,7 +159,10 @@ fn window() -> eframe::Result<()> {
         network = Arc::new(demo);
         control = Arc::new(demo::Windows::new(folder.join("shared")));
         post = Arc::new(demo::Nowhere);
-        shop = Arc::new(update::made_up::Shelf::new(&folder));
+        let shelf = update::made_up::Shelf::new(&folder);
+        let has_old = std::env::var("BSIP_DEMO").is_ok_and(|kind| kind != "new");
+        demo_guard::stock(&shelf, &folder, has_old);
+        shop = Arc::new(shelf);
     }
     let outside = worker::Outside { network, control, post, shop, own: own_folder() };
     let viewport = egui::ViewportBuilder::default()

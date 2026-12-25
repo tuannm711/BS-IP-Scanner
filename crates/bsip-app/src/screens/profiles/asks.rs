@@ -186,7 +186,7 @@ fn font(style: Style, scale: f32) -> egui::FontId {
     }
 }
 
-fn measure(ctx: &egui::Context) -> impl Fn(&str, Style) -> f32 + '_ {
+pub fn measure(ctx: &egui::Context) -> impl Fn(&str, Style) -> f32 + '_ {
     |text, style| {
         // Larger than on the screen, so that rounding matters less.
         let galley = |f: &egui::text::Fonts| {

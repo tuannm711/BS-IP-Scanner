@@ -123,6 +123,9 @@ pub fn is_signed(public: &[u8; 64], message: &[u8], signature: &[u8]) -> bool {
 /// A key that signs, for tests. It lives only as long as this value.
 pub struct Signer(Key);
 
+// SAFETY: a key handle of BCrypt belongs to the process, not to a thread.
+unsafe impl Send for Signer {}
+
 impl Signer {
     pub fn new() -> Option<Self> {
         let mut raw = null_mut();

@@ -1,7 +1,7 @@
 //! What outages and notices are called, for the screens, for Windows and for Telegram.
 
 use crate::i18n::{clock, from_to, how_long, moment, tr};
-use crate::trf;
+use crate::{issues, trf};
 use bsip_core::monitor::incident::{Incident, Others, What};
 use bsip_core::monitor::notice::Kind;
 use bsip_core::monitor::Goal;
@@ -178,6 +178,12 @@ pub struct Who {
     pub far: Option<String>,
 }
 
+impl Who {
+    fn is_empty(&self) -> bool {
+        self.near.is_none() && self.far.is_none()
+    }
+}
+
 /// A port in a notice about switches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Spot {
@@ -205,6 +211,9 @@ pub enum Fact {
     Slow { who: Vec<Who>, since: i64 },
     /// The switches told something new.
     Switches(Kind, Vec<Spot>),
+    /// A check of the security found something new. The port of a spot is the place of the
+    /// finding.
+    Dangers(Kind, Vec<Spot>),
     /// What was kept back in the quiet hours, one sentence each.
     Quiet { night: bool, near: Vec<String>, far: Vec<String> },
 }
@@ -218,7 +227,8 @@ impl Fact {
             Fact::Back { .. } | Fact::GatewayBack { .. } | Fact::InternetBack { .. } => "back",
             Fact::New(_) | Fact::FixedIpTaken(_) | Fact::WrongVlan(_) => "new",
             Fact::Switches(Kind::LineDown | Kind::NewSwitch, _) => "lost",
-            Fact::Switches(..) => "new",
+            Fact::Dangers(Kind::Danger, _) => "lost",
+            Fact::Switches(..) | Fact::Dangers(..) => "new",
             Fact::Slow { .. } => "slow",
             Fact::Quiet { .. } => "summary",
         }
@@ -320,6 +330,10 @@ impl Fact {
                 trf!("Từ {}.", "Since {}.", moment(*since, now)),
             ),
             Fact::Switches(kind, spots) => about_switches(*kind, spots, far),
+            Fact::Dangers(kind, spots) => {
+                let (title, text) = about_dangers(*kind, spots, far, now);
+                (capital(title, &[]), text)
+            }
             Fact::Quiet { night, near, far: other } => {
                 let lines = if far { other } else { near };
                 let title = match (night, lines.len()) {
@@ -435,6 +449,39 @@ fn about_switches(kind: Kind, spots: &[Spot], far: bool) -> (String, String) {
     }
 }
 
+/// Title and text of what a check of the security found.
+fn about_dangers(kind: Kind, spots: &[Spot], far: bool, now: i64) -> (String, String) {
+    use bsip_core::findings::Kind as Found;
+    let count = spots.len();
+    if let [s] = spots {
+        let name = who_list(std::slice::from_ref(&s.who), far);
+        let found = match kind {
+            Kind::Danger => Found::Danger,
+            Kind::Certificate => Found::Certificate,
+            Kind::RiskyPort => Found::RiskyPort,
+            _ => Found::AcceptedDue,
+        };
+        return issues::finding_texts(found, (&name, &s.port, &s.detail), now);
+    }
+    let title = match kind {
+        Kind::Danger => {
+            trf!("Có {} vấn đề nghiêm trọng mới", "{} new critical problems", count)
+        }
+        Kind::Certificate => trf!("{} chứng chỉ sắp hết hạn", "{} certificates end soon", count),
+        Kind::RiskyPort => trf!("{} cổng rủi ro mới mở", "{} new risky ports", count),
+        _ => trf!("{} rủi ro đến hẹn xem lại", "{} accepted risks to look at again", count),
+    };
+    let mut who: Vec<Who> = vec![];
+    for s in spots.iter().filter(|s| !s.who.is_empty()) {
+        if !who.contains(&s.who) {
+            who.push(s.who.clone());
+        }
+    }
+    let nameless = spots.iter().filter(|s| s.who.is_empty()).map(|s| s.who.clone());
+    who.extend(nameless);
+    (title, format!("{}.", who_list(&who, far)))
+}
+
 fn who_list(who: &[Who], far: bool) -> String {
     let pick = |w: &Who| if far { w.far.clone() } else { w.near.clone() };
     let mut names: Vec<String> = who.iter().filter_map(pick).collect();
@@ -493,6 +540,12 @@ mod tests {
                 [Fact::Switches(k, vec![one(&spots[0], k)]), Fact::Switches(k, spots.clone())]
             })
             .collect();
+        for k in Kind::ALL.into_iter().filter(|k| k.is_of_security()) {
+            let danger = |s: &Spot| Spot { port: "telnet:23".into(), ..s.clone() };
+            let dangers: Vec<Spot> = spots.iter().map(danger).collect();
+            all.push(Fact::Dangers(k, dangers[..1].to_vec()));
+            all.push(Fact::Dangers(k, dangers));
+        }
         all.extend(vec![
             Fact::Lost { who: who.clone(), since },
             Fact::Lost { who: who[..1].to_vec(), since },

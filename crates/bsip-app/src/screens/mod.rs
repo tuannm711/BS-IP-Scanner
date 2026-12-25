@@ -10,6 +10,7 @@ pub mod menu;
 pub mod monitor;
 pub mod profiles;
 pub mod scan;
+pub mod security;
 pub mod settings;
 pub mod sites;
 pub mod start;
@@ -95,9 +96,13 @@ fn title_line(ui: &mut Ui, head: Rect, title: &str, about: &str, buttons: impl F
         buttons(ui);
         start = ui.min_rect().left();
     });
-    theme::at(ui, head, |ui| theme::title(ui, title));
-    let x = theme::width_of(ui, title, theme::bold(25.0)) + 14.0;
-    let at = head.left_center() + vec2(x, 2.0);
+    let room = start - head.left() - 16.0;
+    let font = theme::bold(25.0);
+    let done = theme::text(ui.painter(), head.left_center(), room, title, font, pal().text);
+    if done.width() > room - 20.0 {
+        ui.interact(done, ui.id().with(title), Sense::hover()).on_hover_text(title);
+    }
+    let at = head.left_center() + vec2(done.width() + 14.0, 2.0);
     let room = start - at.x - 16.0;
     if room > 60.0 {
         theme::text(ui.painter(), at, room, about, theme::regular(13.0), pal().text2);

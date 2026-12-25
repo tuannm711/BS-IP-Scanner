@@ -24,12 +24,12 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         header(&self.headers, name)
     }
 }
 
-pub(super) fn header<'a>(lines: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn header<'a>(lines: &'a str, name: &str) -> Option<&'a str> {
     lines.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
         key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
@@ -78,7 +78,7 @@ pub fn follow(ip: Ipv4Addr, from: &Page, target: &str) -> Option<Page> {
     (!is_silent(page.port) && page.port != 0).then_some(page)
 }
 
-fn decode(body: &[u8]) -> String {
+pub(crate) fn decode(body: &[u8]) -> String {
     match std::str::from_utf8(body) {
         Ok(text) => text.to_string(),
         // The end may be cut in the middle of a letter.
@@ -167,7 +167,15 @@ fn realm(value: &str) -> Option<&str> {
 /// Reads the first page at `port` and follows it to where the device leads.
 pub fn ask(ip: Ipv4Addr, port: u16, get: impl Fn(&Page) -> Option<Reply>) -> Vec<Clue> {
     let secure = WEB_PORTS.iter().any(|(p, secure)| *p == port && *secure);
-    let mut page = Page { secure, port, path: "/".into() };
+    ask_page(ip, Page { secure, port, path: "/".into() }, get)
+}
+
+/// The same from any page.
+pub fn ask_page(
+    ip: Ipv4Addr,
+    mut page: Page,
+    get: impl Fn(&Page) -> Option<Reply>,
+) -> Vec<Clue> {
     let mut seen = vec![];
     let mut out = vec![];
     while seen.len() < MAX_STEPS && !seen.contains(&page) && !is_silent(page.port) {

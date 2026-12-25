@@ -23,7 +23,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn code(self) -> &'static str {
+    pub(super) fn code(self) -> &'static str {
         match self {
             Status::Running => "running",
             Status::Complete => "complete",
