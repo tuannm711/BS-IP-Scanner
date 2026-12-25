@@ -2144,6 +2144,72 @@ mod tests {
         assess::export::write_both(&ctx, t.app(), &std::env::temp_dir());
     }
 
+    /// The office with 5,000 devices more, all of them new.
+    fn crowded(name: &str) -> Test {
+        filled(name, |file| {
+            let mut store = Store::open(file).unwrap();
+            let sites = store.sites().unwrap();
+            let site = sites.iter().find(|s| s.name == "Văn phòng chính").unwrap().id;
+            let host = |n: u32| bsip_core::scan::Host {
+                ip: std::net::Ipv4Addr::from(0x0a01_0000 + n),
+                mac: format!("00:1D:AA:{:02X}:{:02X}:{:02X}", n >> 16, n >> 8 & 255, n & 255)
+                    .parse()
+                    .ok(),
+                arp: true,
+                ping: None,
+                tcp: None,
+                open_ports: vec![80, 443],
+                names: Default::default(),
+            };
+            let hosts: Vec<_> = (1..=5_000).map(host).collect();
+            let targets: Vec<_> = hosts.iter().map(|h| h.ip).collect();
+            let time = crate::i18n::now() - 60;
+            let scan = store.begin_scan(site, &targets, &[80, 443], time).unwrap();
+            store.save_hosts(scan, &hosts).unwrap();
+            store.finish_scan(scan, bsip_core::store::Status::Complete, time + 30).unwrap();
+        })
+    }
+
+    #[test]
+    fn only_the_rows_in_sight_are_drawn() {
+        let mut t = crowded("crowded");
+        assert!(t.app().rows.len() > 5_000 && t.app().data.devices.len() > 5_000);
+        for screen in SCREENS {
+            t.app().attempt(Then::Go(screen));
+            t.frame();
+            let texts = t.frame();
+            assert!(texts.len() < 1_500, "{screen:?} has {} texts", texts.len());
+        }
+    }
+
+    #[test]
+    #[ignore = "a measurement, only true with --release"]
+    fn five_thousand_devices_are_quick() {
+        let mut t = crowded("quick");
+        t.frame();
+        eprintln!("{} rows, {} devices", t.app().rows.len(), t.app().data.devices.len());
+        for screen in SCREENS {
+            t.app().attempt(Then::Go(screen));
+            let begin = Instant::now();
+            t.frame();
+            let first = begin.elapsed();
+            let at = egui::pos2(700.0, 450.0);
+            let mut worst = Duration::ZERO;
+            for _ in 0..60 {
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -900.0),
+                    modifiers: Default::default(),
+                };
+                let begin = Instant::now();
+                t.frame_with(vec![egui::Event::PointerMoved(at), wheel]);
+                worst = worst.max(begin.elapsed());
+            }
+            let texts = t.frame().len();
+            eprintln!("{screen:?}: first {first:?}, scrolling {worst:?}, {texts} texts");
+        }
+    }
+
     #[test]
     fn every_view_of_the_network_is_filled_and_english() {
         use infra::View;

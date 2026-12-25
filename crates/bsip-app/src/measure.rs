@@ -1,6 +1,5 @@
 //! Continuous ping, traceroute and the way watched over time. Each measurement has a thread of
-//! its own and tells the window
-//! what it saw.
+//! its own and tells the window what it saw.
 
 use crate::network::Network;
 use bsip_core::diag::{trace, Hop, Reached};

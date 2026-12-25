@@ -20,8 +20,8 @@ const TIGHT: f64 = 0.8;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
     pub offers: Vec<Offer>,
-    /// Nobody answered although this computer has its address from a server: something on this
-    /// computer keeps the answers away, mostly the firewall of Windows.
+    /// Nobody answered although this computer has its address from a server, or it could not even
+    /// ask: something on this computer is in the way, mostly the firewall of Windows.
     pub blocked: bool,
 }
 
@@ -31,19 +31,20 @@ pub fn search(network: &dyn Network, site: &Site, stop: &StopFlag) -> Result<Fou
     is_here(site, &all)?;
     let here = all.iter().filter(|c| site.presence(c.gateway_mac) == Presence::Here);
     let here: Vec<&Adapter> = here.map(|c| &c.adapter).collect();
-    let answers: Vec<Vec<Offer>> = std::thread::scope(|scope| {
-        let ask = |a| scope.spawn(move || network.offers(a, stop).unwrap_or_default());
+    let answers: Vec<std::io::Result<Vec<Offer>>> = std::thread::scope(|scope| {
+        let ask = |a| scope.spawn(move || network.offers(a, stop));
         let threads: Vec<_> = here.iter().copied().map(ask).collect();
         threads.into_iter().filter_map(|t| t.join().ok()).collect()
     });
+    let has_failed = answers.iter().any(|a| a.is_err());
     let mut offers: Vec<Offer> = vec![];
-    for offer in answers.into_iter().flatten() {
+    for offer in answers.into_iter().flatten().flatten() {
         if !offers.iter().any(|o| o.server == offer.server) {
             offers.push(offer);
         }
     }
     offers.sort_by_key(|o| o.server);
-    let blocked = offers.is_empty() && here.iter().any(|a| a.dhcp.is_some());
+    let blocked = offers.is_empty() && (has_failed || here.iter().any(|a| a.dhcp.is_some()));
     Ok(Found { offers, blocked })
 }
 
@@ -167,6 +168,33 @@ mod tests {
         assert_eq!((here.offers.len(), here.blocked), (2, false));
         let far = search(&Demo { elsewhere: true, quick: true }, &site, &stop);
         assert_eq!(far, Err(Refusal::Elsewhere));
+        drop(store);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// The office, where the question cannot be sent.
+    struct Mute(Demo);
+
+    impl Network for Mute {
+        fn adapters(&self) -> std::io::Result<Vec<Adapter>> {
+            // An address that nobody handed out.
+            let mut all = self.0.adapters()?;
+            all.iter_mut().for_each(|a| a.dhcp = None);
+            Ok(all)
+        }
+        fn prober(&self) -> std::io::Result<Box<dyn bsip_core::probe::Prober + Send>> {
+            self.0.prober()
+        }
+        fn offers(&self, _: &Adapter, _: &StopFlag) -> std::io::Result<Vec<Offer>> {
+            Err(std::io::ErrorKind::AddrInUse.into())
+        }
+    }
+
+    #[test]
+    fn a_question_that_was_not_sent_is_not_silence() {
+        let (folder, store, site) = open("mute");
+        let network = Mute(Demo { elsewhere: false, quick: true });
+        assert!(search(&network, &site, &StopFlag::default()).unwrap().blocked);
         drop(store);
         let _ = std::fs::remove_dir_all(folder);
     }
