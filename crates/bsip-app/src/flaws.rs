@@ -244,6 +244,22 @@ mod tests {
         packed
     }
 
+    /// `BSIP_FLAWS` is a folder with the files of `scripts/make-flaws.ps1` and the public key.
+    #[test]
+    #[ignore = "needs a file made by the script"]
+    fn a_file_of_the_script_is_accepted() {
+        let folder = PathBuf::from(std::env::var_os("BSIP_FLAWS").unwrap());
+        let key = std::fs::read_to_string(folder.join("update-key.txt")).unwrap();
+        let key = unhex(key.lines().find(|l| !l.starts_with('#')).unwrap()).unwrap();
+        let data = std::fs::read(folder.join(ASSET)).unwrap();
+        let (about, rest) = About::read(&key, &std::fs::read(folder.join(ABOUT)).unwrap())
+            .map(|(about, rest)| (about, rest.len()))
+            .unwrap();
+        assert!(rest == 0 && open(&key, &data).is_some_and(|k| k.date == about.date));
+        let known = open(&key, &data).unwrap();
+        assert!(known.has("openssh") && known.has("hikvision"));
+    }
+
     #[test]
     fn the_newest_file_is_fetched_and_an_older_one_refused() {
         let folder = Folder::new("fetch");

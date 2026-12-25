@@ -94,7 +94,8 @@ pub fn ask(app: &mut App, ctx: &egui::Context, parts: &mut Parts) -> bool {
     answer.is_none() && !closed
 }
 
-/// What the report is about, and whether it may name the devices.
+/// What the report is about, and whether it may name the devices. The notes of the user stay out of
+/// it, because customers read it.
 struct Source<'a> {
     infra: &'a Infra,
     shield: &'a Shield,
@@ -209,13 +210,13 @@ fn paper(source: &Source, parts: Parts, measure: &dyn Fn(&str, Style) -> f32) ->
             w.head(&format!("{}: {}", issues::level_name(issue.level()), issues::title(*issue)));
             w.row(tr("Thiết bị", "Devices"), &source.places(all), Style::Body);
             w.row(tr("Vì sao", "Why"), issues::why(*issue), Style::Body);
-            let steps = issues::steps(*issue, shield::devices(all).len());
+            // The last step is about the app, which the customer does not have.
+            let mut steps = issues::steps(*issue, shield::devices(all).len());
+            steps.pop();
             for (i, (title, text)) in steps.iter().enumerate() {
                 let name = trf!("Bước {}", "Step {}", i + 1);
                 w.row(&name, &format!("{title}. {text}"), Style::Body);
             }
-            let note = shield.notes.get(issue).map(String::as_str).unwrap_or_default();
-            w.row(tr("Ghi chú", "Notes"), note, Style::Body);
         }
         let found = flaws::lines(shield);
         if !found.is_empty() {
@@ -297,7 +298,8 @@ fn tables(source: &Source, parts: Parts) -> Vec<Table> {
     if parts.issues {
         let mut rows = vec![];
         for (issue, all) in shield.open(source.now) {
-            let steps = issues::steps(issue, shield::devices(&all).len());
+            let mut steps = issues::steps(issue, shield::devices(&all).len());
+            steps.pop();
             let steps: Vec<_> = steps.iter().map(|(title, _)| title.to_string()).collect();
             for place in source.places(&all).lines() {
                 rows.push(vec![
@@ -444,6 +446,16 @@ pub fn everything(infra: &Infra, shield: &Shield, names: bool) -> String {
         out.extend(table.rows.into_iter().flatten());
     }
     out.join("\n")
+}
+
+/// Both files in this folder, to look at them.
+#[cfg(test)]
+pub fn write_both(ctx: &egui::Context, infra: &Infra, shield: &Shield, folder: &std::path::Path) {
+    let source = Source::new(infra, shield, true, now());
+    let sheet = paper(&source, Parts::default(), &measure(ctx));
+    save_pdf(&sheet, &folder.join("bsip-security.pdf")).unwrap();
+    let tables = book(&tables(&source, Parts::default())).unwrap();
+    std::fs::write(folder.join("bsip-security.xlsx"), tables).unwrap();
 }
 
 impl App {

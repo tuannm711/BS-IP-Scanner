@@ -1903,11 +1903,21 @@ mod tests {
         for names in [true, false] {
             let all = security::export::everything(&infra, &shield, names);
             assert!(all.contains("Telnet is open") && all.contains("CVE-2021-36260"));
-            assert!(all.contains("OpenSSH 8.9p1"));
+            assert!(all.contains("OpenSSH 8.9p1") && !all.contains("Hẹn khách"), "no notes");
             for private in ["CAM-CONG", "192.168.1.", "SW-TANG-1", "nas.congty.local"] {
                 assert_eq!(all.contains(private), names, "{private}");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs the PDF printer of Windows"]
+    fn the_report_can_be_opened() {
+        let mut t = guarded("paper");
+        let (infra, shield) = (t.app().data.infra.clone(), t.app().data.shield.clone());
+        crate::i18n::set_english(false);
+        let _ = std::fs::remove_file(std::env::temp_dir().join("bsip-security.pdf"));
+        security::export::write_both(&t.ctx, &infra, &shield, &std::env::temp_dir());
     }
 
     #[test]

@@ -128,7 +128,9 @@ pub fn known(text: &str) -> Vec<Product> {
     for (word, name) in KNOWN {
         let Some(at) = find(text, word) else { continue };
         if !found.iter().any(|(_, p)| p.name == name) {
-            found.push((at, Product::new(name, &version(&text[at + word.len()..]))));
+            // Coyote counts its versions apart from Tomcat, and has said 1.1 for twenty years.
+            let rest = if word == "Apache-Coyote" { "" } else { &text[at + word.len()..] };
+            found.push((at, Product::new(name, &version(rest))));
         }
     }
     found.sort_by_key(|(at, _)| *at);
@@ -224,7 +226,7 @@ mod tests {
         let all = server("Apache/2.4.52 (Ubuntu) OpenSSL/1.1.1f PHP/7.4.3");
         assert_eq!(texts(all), ["Apache 2.4.52", "OpenSSL 1.1.1f", "PHP 7.4.3"]);
         assert_eq!(texts(server("nginx")), ["nginx"]);
-        assert_eq!(texts(server("Apache-Coyote/1.1")), ["Tomcat 1.1"]);
+        assert_eq!(texts(server("Apache-Coyote/1.1")), ["Tomcat"]);
         assert_eq!(texts(server("DNVRS-Webs")), ["DNVRS-Webs"]);
         assert_eq!(texts(server("ACME-Web/4.2b (x)")), ["ACME-Web 4.2b"]);
         assert_eq!(texts(server("--- hidden ---")), [""; 0]);

@@ -214,6 +214,16 @@ impl App {
                     _ => service.state = bsip_core::store::State::Unclear,
                 }
             }
+            // Turns the wheel over the right half of the window.
+            "scroll" => {
+                let (far, side) = value.split_once(':').unwrap_or((value, "300"));
+                let delta = egui::vec2(0.0, -far.parse().unwrap_or(400.0));
+                let side = side.parse().unwrap_or(300.0);
+                let at = ctx.screen_rect().center() + egui::vec2(side, 60.0);
+                let unit = egui::MouseWheelUnit::Point;
+                let wheel = Event::MouseWheel { unit, delta, modifiers };
+                return vec![vec![Event::PointerMoved(at)], vec![wheel]];
+            }
             "settings" => self.go(Screen::Settings),
             "start" => self.go(Screen::Start),
             "profiles" => self.go(Screen::Profiles),

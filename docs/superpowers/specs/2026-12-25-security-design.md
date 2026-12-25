@@ -15,7 +15,8 @@ how to repair it, and keeps the result. It reads what a service tells everybody.
 3. Weaknesses are looked up on this computer, in a signed file from the page of releases. Nothing about the
    network leaves the computer.
 4. Only while the gateway says that the computer is at the site, and after the user has confirmed that the
-   owner of the network allows it. The checks by schedule are off at first.
+   owner of the network allows it. The checks by schedule are off at first. After sleep, the service looks at
+   the gateway again before it asks anything.
 5. No score for the whole network. That belongs to phase 5.
 
 Nothing is sent to port 9100 and its neighbours (`identify::is_silent`), as everywhere.
@@ -45,6 +46,12 @@ Nothing is sent to port 9100 and its neighbours (`identify::is_silent`), as ever
 | 554 | `OPTIONS` | `Server` |
 | 6379 | `PING` | an answer without a password |
 
+Mail over TLS (465, 993, 995) gets the hello first and is listened to afterwards. Ports whose name says
+enough are named by their number and not asked: 53, 111, 135, 139, 1433, 1521, 2049, 5432, 27017.
+
+When no open port of the site is known yet, the common ports are asked; a check that asked nothing would look
+like safety. A check of some devices only ("check again") is not kept as a check of the site.
+
 An open port that is not in the table is listened to; if it is silent, it gets a `GET /`, and then a hello of
 TLS. Printers, cameras, IP phones, smart home devices and devices nobody knows get one connection at a time
 ("gentle"), and their unknown ports are only listened to. A device that stops answering is left alone and
@@ -57,18 +64,24 @@ A server that knows only TLS 1.3 sends its certificate encrypted; then the certi
 Critical: `exploited`, `no_password`. Warning: `telnet`, `ftp`, `smb1`, `flaw`, `certificate` (expired, or
 within 30 days), `old_tls` (1.0 or 1.1 accepted), `weak_key` (RSA below 2,048 bits), `plain_page` (a device
 that is managed over the web and has no HTTPS), `ssh1`, `no_nla`. Suggestion: `rdp`, `unsigned` (SMB),
-`database`. A certificate that a device signed itself is no danger by itself.
+`database`, `vnc` (open, with a password). A certificate that a device signed itself is no danger by itself.
 
 The user can accept a danger of a device until a day, with a reason. What was not there at that time, such as
-another weakness, is shown all the same. When the day comes the danger is back, with a finding.
+another weakness, is shown all the same. The list of accepted dangers opens from the totals. When the day comes the danger is back, with a finding.
 
 ## 5. The file of weaknesses
 
 `scripts/make-flaws.ps1` builds it from the yearly files of the NVD and the list of known exploited
 vulnerabilities of CISA. Only products that the app can recognise are in it. It is a text, one line per
-weakness and range of versions, compressed, with a signed text of date, size and hash beside it. The text
+weakness and range of versions (`known.rs`), compressed behind five lines: `data`, the day, the size, the
+hash, and the signature of these four. The same five lines lie beside it as a small file, `BSIPFlaws.txt`. The text
 begins with the word `data`, so it can never pass as a new version of the app. It lies in the release with
 the tag `data`, a pre-release, so that it is never the latest version.
+
+Left out: weaknesses that need access to the device itself (unless they are used in attacks), those that
+nobody has rated yet, those that need a certain system below the program, and versions that the NVD does not
+name. What Hikvision counts by the day of the build is written in the script. The NVD's files come from
+nvd.nist.gov, the list of CISA from its own page on GitHub, because cisa.gov refuses scripts.
 
 The app asks once a week. An older file than the one on the disk is refused.
 
@@ -78,9 +91,11 @@ known. The last two are never critical.
 
 ## 6. What is kept
 
-Schema 7: `safety` (each check), `service` (what every port told last), `danger` (since when, and when it was
-gone), `accepted`, `advice_note` (what the user wrote about a danger), and in `monitor` whether and when the
-service checks. A device that did not answer keeps what it told before.
+Schema 7: `safety` (each check), `checked` (when each device was asked), `answer` (what every port told last),
+`certificate`, `danger` (since when, and when it was gone), `accepted`, `danger_note` (what the user wrote
+about a danger; never in the report, which customers read), and in `monitor` whether and when the service
+checks.
+The setting `safety_since_<site>` says from when on new dangers are news. A device that did not answer keeps what it told before.
 
 New findings: exploited weakness, a new risky port, a certificate that ends, an accepted danger whose day has
 come. The first check of a site gives none of them but the first.

@@ -176,6 +176,7 @@ pub fn is_managed(kind: Option<identify::Kind>) -> bool {
 
 fn weaknesses(s: &Subject, known: &Known, out: &mut Judged) {
     let mut seen = BTreeSet::new();
+    let mut of_device = BTreeSet::new();
     let own = product::device(s.vendor, s.model, s.firmware);
     let own = own.into_iter().map(|p| (0, p, String::new()));
     let of_services = s.services.iter().flat_map(|service| {
@@ -195,6 +196,10 @@ fn weaknesses(s: &Subject, known: &Known, out: &mut Judged) {
             continue;
         }
         for (flaw, fit) in known.flaws(&product, product::patches_quietly(&system)) {
+            // A camera is looked up by its maker and by its model.
+            if port == 0 && !of_device.insert(flaw.number.clone()) {
+                continue;
+            }
             let (product, system) = (product.clone(), system.clone());
             out.weaknesses.push(Weakness { device: s.device, port, product, system, flaw, fit });
         }
@@ -374,6 +379,22 @@ mod tests {
         assert_eq!(told.dangers.iter().map(|d| (d.issue, d.port)).collect::<Vec<_>>(),
             [(Issue::Exploited, 80)]);
         assert!(judge(&[camera("V5 build 210628")], Some(&known), 0).dangers.is_empty());
+    }
+
+    #[test]
+    fn a_camera_has_each_weakness_once() {
+        let text = "data\n2026-12-20\n\
+            ds2cd2043firmware|<5.6|CVE-2021-36260|98|x|run|open|Command injection\n\
+            hikvision|<210628|CVE-2021-36260|98|x|run|open|Command injection\n";
+        let known = Known::read(text.into()).unwrap();
+        let s = Subject {
+            device: 2,
+            vendor: "Hikvision",
+            model: "DS-2CD2043",
+            firmware: "V5.5.82 build 190120",
+            ..Subject::default()
+        };
+        assert_eq!(judge(&[s], Some(&known), 0).weaknesses.len(), 1);
     }
 
     #[test]
