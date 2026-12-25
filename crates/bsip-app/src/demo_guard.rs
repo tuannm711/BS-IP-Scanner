@@ -27,6 +27,11 @@ const FLAWS: &str = "data\n2026-12-20\n\
     openssh|<9.6|CVE-2023-48795|59|-|change|open hard|Terrapin attack\n\
     openssh|>=8.5p1,<9.8|CVE-2024-6387|81|-|run|open hard|regreSSHion\n";
 
+/// The known weaknesses.
+pub fn known() -> Option<Known> {
+    Known::read(FLAWS.into())
+}
+
 /// The file on this computer, and a newer one on the page of releases. The owner of the page has
 /// a new key at every start.
 pub fn stock(shelf: &Shelf, folder: &Path, has_old: bool) {
@@ -169,7 +174,7 @@ pub fn inspect(ip: Ipv4Addr, port: u16) -> Outcome {
 
 /// Two checks: last week's, and one of this morning that found more and missed something.
 pub fn fill(path: &Path) -> Result<()> {
-    let known = Known::read(FLAWS.into());
+    let known = known();
     let mut store = Store::open(path)?;
     let site = store.sites()?.iter().find(|s| s.name == "Văn phòng chính").map_or(0, |s| s.id);
     let monitor = store.monitor(site)?;

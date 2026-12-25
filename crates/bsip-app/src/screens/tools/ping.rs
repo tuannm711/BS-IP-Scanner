@@ -1,8 +1,8 @@
-//! The Tools screen: continuous ping of several targets, and the way to one of them.
+//! Continuous ping of several targets, and the way to one of them.
 
-use super::{empty, foot, line};
-use super::infra::find::Search;
+use super::{card_title, input_line, percent, right_text};
 use crate::app::App;
+use crate::screens::{empty, foot, line};
 use crate::i18n::{decimal, tr};
 use crate::measure::News;
 use crate::theme::{self, pal, Kind, Tone};
@@ -10,7 +10,7 @@ use crate::{icons, trf};
 use bsip_core::diag::{Hop, Reached, Stats, MAX_HOPS};
 use bsip_core::scan::StopFlag;
 use eframe::egui::{
-    self, pos2, vec2, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, Ui,
+    self, pos2, vec2, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, Ui,
 };
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
@@ -47,7 +47,7 @@ impl Target {
     }
 }
 
-struct Trace {
+pub(super) struct Trace {
     id: u64,
     text: String,
     hops: Vec<Hop>,
@@ -61,56 +61,20 @@ impl Drop for Trace {
     }
 }
 
-#[derive(Default)]
-pub struct ToolsUi {
-    ping_text: String,
-    trace_text: String,
-    pub targets: Vec<Target>,
-    trace: Option<Trace>,
-    /// The other tool is shown: where a device is connected.
-    pub finds: bool,
-    pub search: Search,
-    last_id: u64,
-}
-
-impl ToolsUi {
-    #[cfg(test)]
+#[cfg(test)]
+impl super::ToolsUi {
     pub fn is_traced(&self) -> bool {
         self.trace.as_ref().is_some_and(|t| t.end.is_some())
-    }
-
-    fn next_id(&mut self) -> u64 {
-        self.last_id += 1;
-        self.last_id
     }
 }
 
 /// The distance between the lines of the chart, of which there are four.
-fn step_for(max: f32) -> f32 {
+pub(super) fn step_for(max: f32) -> f32 {
     let steps = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0];
     steps.into_iter().find(|s| s * 4.0 >= max).unwrap_or(250.0)
 }
 
-fn percent(share: f32) -> String {
-    let value = share * 100.0;
-    match value.fract() == 0.0 {
-        true => format!("{value:.0}%"),
-        false => format!("{}%", decimal(value)),
-    }
-}
-
-fn right_text(ui: &Ui, right: Pos2, text: &str, font: egui::FontId, color: Color32) {
-    let width = theme::width_of(ui, text, font.clone());
-    theme::text(ui.painter(), right - vec2(width, 0.0), width + 1.0, text, font, color);
-}
-
 impl App {
-    /// The name of the device at this address of the open site, or of the one that had it last.
-    fn name_at(&self, ip: Ipv4Addr) -> Option<String> {
-        let here = self.rows.iter().filter(|r| r.ip == ip);
-        here.max_by_key(|r| (r.online, r.last_seen)).and_then(|r| r.name.clone())
-    }
-
     /// Pings one more target, and the others too when they stand still.
     pub fn add_ping(&mut self, text: &str) {
         let text = text.trim().to_string();
@@ -174,7 +138,10 @@ impl App {
                     Some(i) => tools.targets.remove(i).text,
                     None => match tools.trace.take_if(|t| t.id == id) {
                         Some(trace) => trace.text.clone(),
-                        None => return,
+                        None => match tools.way.take_if(|w| w.id == id) {
+                            Some(way) => way.text.clone(),
+                            None => return,
+                        },
                     },
                 };
                 let text = trf!(
@@ -189,6 +156,10 @@ impl App {
                 if is_ping && tools.targets.iter().any(|t| t.id != id && t.ip == Some(ip)) {
                     tools.targets.retain(|t| t.id != id);
                     self.toast(trf!("Đang đo {} rồi.", "{} is there already.", ip), Tone::Neutral);
+                    return;
+                }
+                if let Some(way) = tools.way.as_mut().filter(|w| w.id == id) {
+                    way.ip = Some(ip);
                     return;
                 }
                 let name = self.name_at(ip).or(name);
@@ -208,38 +179,11 @@ impl App {
                     trace.end = Some(reached);
                 }
             }
+            News::Round { id, answers } => self.way_round(id, answers),
         }
     }
 
-    pub fn tools_screen(&mut self, ui: &mut Ui) {
-        let mut rest = ui.max_rect();
-        let head = line(&mut rest, 34.0, 14.0);
-        let title = tr("Công cụ", "Tools");
-        theme::at(ui, head, |ui| theme::title(ui, title));
-        let x = theme::width_of(ui, title, theme::bold(25.0)) + 14.0;
-        let about = tr(
-            "Đo đường truyền tới một thiết bị hoặc một địa chỉ bên ngoài",
-            "Measure the connection to a device or to an address outside",
-        );
-        let views = [
-            (false, tr("Đo đường truyền", "Measure")),
-            (true, tr("Tìm nơi cắm", "Find the port")),
-        ];
-        theme::views(ui, head, &mut self.tools_ui.finds, &views);
-        let at = head.left_center() + vec2(x, 2.0);
-        let room = head.width() - x - 270.0;
-        theme::text(ui.painter(), at, room, about, theme::regular(13.0), pal().text2);
-        if self.tools_ui.finds {
-            return self.find_place(ui, rest);
-        }
-        let share = if rest.width() < 1000.0 { 0.6 } else { 0.633 };
-        let (left, right) =
-            rest.split_left_right_at_x(rest.left() + (rest.width() - 16.0) * share);
-        self.ping_card(ui, left);
-        self.trace_card(ui, right.with_min_x(right.left() + 16.0));
-    }
-
-    fn ping_card(&mut self, ui: &mut Ui, rect: Rect) {
+    pub(super) fn ping_card(&mut self, ui: &mut Ui, rect: Rect) {
         let p = pal();
         let card = theme::card_at(ui.painter(), rect);
         let mut inner = card.shrink2(vec2(17.0, 0.0)).with_min_y(rect.top() + 18.0);
@@ -462,7 +406,7 @@ impl App {
         }
     }
 
-    fn trace_card(&mut self, ui: &mut Ui, rect: Rect) {
+    pub(super) fn trace_card(&mut self, ui: &mut Ui, rect: Rect) {
         let p = pal();
         let card = theme::card_at(ui.painter(), rect);
         let mut inner = card.shrink2(vec2(17.0, 0.0)).with_min_y(rect.top() + 18.0);
@@ -524,33 +468,6 @@ impl App {
         let body = foot(ui, body, &note, tone);
         hop_table(ui, body, &trace.hops, runs);
     }
-}
-
-/// The title of a card, and what it does as far as there is room.
-pub(in crate::screens) fn card_title(ui: &Ui, rect: Rect, title: &str, about: &str) {
-    let p = pal();
-    let at = rect.left_center();
-    let painted = theme::text(ui.painter(), at, rect.width(), title, theme::semi(16.0), p.text);
-    let at = pos2(painted.right() + 12.0, at.y);
-    let room = rect.right() - at.x;
-    if room > 80.0 {
-        theme::text(ui.painter(), at, room, about, theme::regular(13.0), p.text2);
-    }
-}
-
-/// A field with a button behind it. True when the button or Enter is pressed.
-pub(in crate::screens) fn input_line(
-    ui: &mut Ui,
-    rect: Rect,
-    field: egui::TextEdit,
-    button: theme::Button,
-) -> bool {
-    let width = rect.width() - button.natural_width(ui) - 8.0;
-    let field = field.desired_width(width - 20.0);
-    let clicked = theme::at_right(ui, rect, |ui| ui.add(button).clicked());
-    let place = Rect::from_min_size(rect.min, vec2(width, rect.height()));
-    let r = theme::at(ui, place, |ui| ui.add(field));
-    clicked || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 fn hop_table(ui: &mut Ui, rect: Rect, hops: &[Hop], runs: bool) {

@@ -5,7 +5,7 @@ pub mod facts;
 mod judge;
 pub mod wiring;
 
-pub use judge::judge;
+pub use judge::{issues_of, judge};
 
 use crate::infra::review::At;
 
@@ -178,10 +178,12 @@ pub enum Why {
     Locked,
     /// There is nothing of this kind here.
     Nothing,
+    /// The user took it back after it was left out, and nobody assessed since.
+    Again,
 }
 
 impl Why {
-    pub const ALL: [Why; 11] = [
+    pub const ALL: [Why; 12] = [
         Why::Scan,
         Why::Switches,
         Why::Security,
@@ -193,6 +195,7 @@ impl Why {
         Why::Partner,
         Why::Locked,
         Why::Nothing,
+        Why::Again,
     ];
 
     /// The name in the database. Never change one.
@@ -209,6 +212,7 @@ impl Why {
             Why::Partner => "partner",
             Why::Locked => "locked",
             Why::Nothing => "nothing",
+            Why::Again => "again",
         }
     }
 

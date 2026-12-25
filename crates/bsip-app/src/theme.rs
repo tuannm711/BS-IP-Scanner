@@ -153,6 +153,7 @@ pub enum Tile {
     Orange,
     Lime,
     Magenta,
+    Cyan,
 }
 
 impl Tile {
@@ -168,6 +169,7 @@ impl Tile {
             Tile::Orange => ((0xFFEBDD, 0xEA6A0C), (0x43291C, 0xF08A3C)),
             Tile::Lime => ((0xEBF7CE, 0x5F8A0B), (0x2F3A17, 0x9BC53D)),
             Tile::Magenta => ((0xFBE6F8, 0xA8259A), (0x3D1B39, 0xF19BE6)),
+            Tile::Cyan => ((0xDFF3FE, 0x0277B5), (0x12324A, 0x5CB8EA)),
         };
         let (bg, fg) = if pal().dark { dark } else { light };
         (hex(bg), hex(fg))

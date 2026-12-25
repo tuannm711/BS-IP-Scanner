@@ -227,6 +227,7 @@ impl Store {
                 safety_day: r.get("safety_day")?,
                 safety_at: r.get("safety_at")?,
                 dhcp: r.get("dhcp")?,
+                dhcp_every: r.get("dhcp_every")?,
                 assess: r.get("assess")?,
                 assess_day: r.get("assess_day")?,
                 speed: r.get("speed")?,
@@ -243,7 +244,7 @@ impl Store {
         self.db.execute(
             "INSERT OR REPLACE INTO monitor
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-             ?16, ?17, ?18, ?19, ?20, ?21)",
+             ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 site,
                 m.on,
@@ -261,6 +262,7 @@ impl Store {
                 m.safety_day,
                 m.safety_at,
                 m.dhcp,
+                m.dhcp_every,
                 m.assess,
                 m.assess_day,
                 m.speed,

@@ -30,6 +30,30 @@ pub enum Style {
     Code,
     Small,
     Key,
+    /// One large number.
+    Score,
+}
+
+/// The colours of areas on paper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ink {
+    /// Behind a text or a bar.
+    Pale,
+    Good,
+    Warning,
+    Bad,
+}
+
+impl Ink {
+    /// Red, green and blue.
+    pub fn rgb(self) -> (u8, u8, u8) {
+        match self {
+            Ink::Pale => (0xEE, 0xF0, 0xFA),
+            Ink::Good => (0x0F, 0x8A, 0x55),
+            Ink::Warning => (0xC8, 0x6A, 0x0A),
+            Ink::Bad => (0xC9, 0x2A, 0x3E),
+        }
+    }
 }
 
 impl Style {
@@ -41,6 +65,7 @@ impl Style {
             Style::Code => 10.0,
             Style::Small => 9.5,
             Style::Key => 17.0,
+            Style::Score => 30.0,
         }
     }
 }
@@ -51,6 +76,8 @@ pub enum Piece {
     Text { x: f32, y: f32, text: Secret, style: Style, grey: bool },
     /// From the left to the right edge of the text.
     Line { y: f32 },
+    /// A filled area: its left upper corner and its size.
+    Area { x: f32, y: f32, width: f32, height: f32, ink: Ink },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -103,12 +130,14 @@ pub struct Writer<'a> {
     sheet: Sheet,
     y: f32,
     measure: Measure<'a>,
+    /// At the right end below every page.
+    foot: String,
 }
 
 impl<'a> Writer<'a> {
     pub fn new(name: &str, measure: Measure<'a>) -> Self {
         let sheet = Sheet { name: name.into(), pages: vec![vec![]] };
-        Self { sheet, y: TOP, measure }
+        Self { sheet, y: TOP, measure, foot: String::new() }
     }
 
     /// The title, what it is about, and the day at the right.
@@ -199,7 +228,10 @@ impl<'a> Writer<'a> {
         }
         let names = self.wrap(name, VALUE - LEFT - 10.0, Style::Body);
         let values = self.wrap(value.trim(), RIGHT - VALUE, style);
-        for i in 0..names.len().max(values.len()) {
+        let lines = names.len().max(values.len());
+        // Short ones stay on one page.
+        self.need(LINE * lines.min(4) as f32);
+        for i in 0..lines {
             self.need(LINE);
             let y = self.y + LINE / 2.0;
             if let Some(name) = names.get(i) {
@@ -210,6 +242,87 @@ impl<'a> Writer<'a> {
             }
             self.y += LINE;
         }
+    }
+
+    fn area(&mut self, x: f32, y: f32, width: f32, height: f32, ink: Ink) {
+        let piece = Piece::Area { x, y, width, height, ink };
+        self.sheet.pages.last_mut().into_iter().for_each(|p| p.push(piece.clone()));
+    }
+
+    /// A large number in a box, with some lines beside it. The first one is a headline.
+    pub fn score(&mut self, number: &str, of: &str, lines: &[String]) {
+        let left = LEFT + 128.0;
+        let texts: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(i, text)| {
+                let style = if i == 0 { Style::Head } else { Style::Body };
+                let lines = self.wrap(text, RIGHT - left - 16.0, style);
+                lines.into_iter().map(move |line| (line, style))
+            })
+            .collect();
+        let height = (texts.len() as f32 * LINE + 24.0).max(66.0);
+        self.need(height + 10.0);
+        self.y += 8.0;
+        let top = self.y;
+        self.area(LEFT, top, RIGHT - LEFT, height, Ink::Pale);
+        let middle = top + height / 2.0;
+        self.put(LEFT + 16.0, middle, number, Style::Score, false);
+        let x = LEFT + 22.0 + (self.measure)(number, Style::Score);
+        self.put(x, middle + 8.0, of, Style::Body, true);
+        let first = middle - (texts.len() as f32 - 1.0) * LINE / 2.0;
+        for (i, (line, style)) in texts.iter().enumerate() {
+            self.put(left, first + i as f32 * LINE, line, *style, false);
+        }
+        self.y += height + 10.0;
+    }
+
+    /// A name, a bar that is filled to a share, and the numbers at the right.
+    pub fn bar(&mut self, name: &str, share: f32, ink: Ink, numbers: &str) {
+        self.need(LINE + 2.0);
+        let y = self.y + LINE / 2.0;
+        self.put(LEFT, y, name, Style::Body, false);
+        let width = RIGHT - VALUE - 60.0;
+        self.area(VALUE, y - 3.5, width, 7.0, Ink::Pale);
+        if share > 0.0 {
+            self.area(VALUE, y - 3.5, width * share.min(1.0), 7.0, ink);
+        }
+        let x = RIGHT - (self.measure)(numbers, Style::Body);
+        self.put(x, y, numbers, Style::Body, false);
+        self.y += LINE + 2.0;
+    }
+
+    /// Some room before the next thing.
+    pub fn gap(&mut self) {
+        self.y += 12.0;
+    }
+
+    /// A headline with a word at the right end, and a text below.
+    pub fn point(&mut self, title: &str, end: &str, text: &str) {
+        let room = (self.measure)(end, Style::Body) + 14.0;
+        let titles = self.wrap(title, RIGHT - LEFT - room, Style::Head);
+        let texts = self.wrap(text, RIGHT - LEFT, Style::Body);
+        // The headline is never left alone at the end of a page.
+        self.need(LINE * (titles.len() + texts.len().min(4) + 1) as f32);
+        for (i, line) in titles.iter().enumerate() {
+            self.put(LEFT, self.y + LINE / 2.0, line, Style::Head, false);
+            if i == 0 {
+                let x = RIGHT - (self.measure)(end, Style::Body);
+                self.put(x, self.y + LINE / 2.0, end, Style::Body, false);
+            }
+            self.y += LINE;
+        }
+        for line in texts {
+            self.need(LINE);
+            self.put(LEFT, self.y + LINE / 2.0, &line, Style::Body, true);
+            self.y += LINE;
+        }
+        self.y += 5.0;
+    }
+
+    /// The same words at the bottom of every page.
+    pub fn sign(&mut self, text: &str) {
+        self.foot = text.into();
     }
 
     fn centred(&mut self, middle: f32, y: f32, text: &str, style: Style, grey: bool) {
@@ -224,6 +337,11 @@ impl<'a> Writer<'a> {
             let (x, y) = (LEFT, HEIGHT - 36.0);
             let text = text.as_str().into();
             page.push(Piece::Text { x, y, text, style: Style::Small, grey: true });
+            if !self.foot.is_empty() {
+                let x = RIGHT - (self.measure)(&self.foot, Style::Small);
+                let text = self.foot.as_str().into();
+                page.push(Piece::Text { x, y, text, style: Style::Small, grey: true });
+            }
         }
         self.sheet
     }
@@ -244,7 +362,8 @@ pub fn handover(
     let place = place(sites, one);
     let title = tr("Phiếu bàn giao hệ thống mạng", "Network handover sheet");
     let name = join(&[title, &place, &customer.name]);
-    let mut w = Writer { sheet: Sheet { name, pages: vec![] }, y: 0.0, measure };
+    let sheet = Sheet { name, pages: vec![] };
+    let mut w = Writer { sheet, y: 0.0, measure, foot: String::new() };
     let hidden = tr("Không in, hỏi người lắp đặt", "Not printed, ask the installer");
     let secret = |text: &Secret, print: bool| -> (Secret, Style) {
         match (text.is_empty(), print) {
@@ -358,7 +477,7 @@ pub fn handover(
 pub fn recovery(key: &RecoveryKey, measure: Measure) -> Sheet {
     let title = tr("Khoá khôi phục BS IP Scanner", "BS IP Scanner recovery key");
     let sheet = Sheet { name: title.into(), pages: vec![] };
-    let mut w = Writer { sheet, y: 0.0, measure };
+    let mut w = Writer { sheet, y: 0.0, measure, foot: String::new() };
     w.new_page();
     w.put(LEFT, TOP + 8.0, title, Style::Title, false);
     let day = trf!("Tạo ngày {}", "Made on {}", date(now()));
@@ -399,7 +518,7 @@ mod tests {
     fn texts(sheet: &Sheet) -> Vec<String> {
         let all = sheet.pages.iter().flatten().filter_map(|p| match p {
             Piece::Text { text, .. } => Some(text.to_string()),
-            Piece::Line { .. } => None,
+            Piece::Line { .. } | Piece::Area { .. } => None,
         });
         all.collect()
     }
@@ -439,6 +558,23 @@ mod tests {
         assert!(!all.contains("mau-Wifi"));
         let none = Parts { wifi_passwords: false, ..Parts::default() };
         assert!(!none.need_password() && Parts::default().need_password());
+    }
+
+    #[test]
+    fn a_short_row_is_not_cut_by_the_end_of_a_page() {
+        // Every letter is ten units wide, so that the value needs three lines.
+        let measure = |text: &str, _: Style| text.chars().count() as f32 * 10.0;
+        for before in 0..60 {
+            let mut w = Writer::new("Test", &measure);
+            (0..before).for_each(|_| w.row("x", "y", Style::Body));
+            w.row("name", &"abcdefghi ".repeat(9), Style::Body);
+            let is_part = |p: &Piece| {
+                matches!(p, Piece::Text { text, .. } if text.contains("abcdefghi"))
+            };
+            let sheet = w.finish();
+            let pages = sheet.pages.iter().filter(|p| p.iter().any(is_part)).count();
+            assert_eq!(pages, 1, "after {before} rows");
+        }
     }
 
     #[test]

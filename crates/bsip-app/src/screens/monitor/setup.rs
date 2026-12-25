@@ -37,6 +37,7 @@ pub struct Draft {
     quiet_to: String,
     internet: String,
     safety_at: String,
+    speed_at: String,
 }
 
 impl Draft {
@@ -47,6 +48,7 @@ impl Draft {
             quiet_to: clock_text(w.monitor.quiet_to),
             internet: w.monitor.internet.to_string(),
             safety_at: clock_text(w.monitor.safety_at),
+            speed_at: clock_text(w.monitor.speed_at),
         }
     }
 
@@ -58,6 +60,10 @@ impl Draft {
         setup.monitor.safety_at = read_clock(&self.safety_at).ok_or(tr(
             "Giờ kiểm tra bảo mật cần dạng 12:00.",
             "The time of the security check looks like 12:00.",
+        ))?;
+        setup.monitor.speed_at = read_clock(&self.speed_at).ok_or(tr(
+            "Giờ đo tốc độ internet cần dạng 02:00.",
+            "The time to measure the internet looks like 02:00.",
         ))?;
         let internet = self.internet.trim().parse::<std::net::Ipv4Addr>().ok();
         let one = |ip: &std::net::Ipv4Addr| {
@@ -195,6 +201,19 @@ fn notice_texts(kind: Notice) -> (&'static str, &'static str) {
             tr("Có cổng rủi ro mới mở", "A new risky port is open"),
             "Telnet, FTP, VNC, Remote Desktop",
         ),
+        Notice::DhcpServer => (
+            tr("Có máy lạ cấp địa chỉ IP", "Somebody else hands out addresses"),
+            tr("Báo ngay, như khi mất gateway", "At once, as when the gateway is lost"),
+        ),
+        Notice::DhcpRoom => (
+            tr("Dải cấp địa chỉ sắp hết", "The range of addresses is nearly used up"),
+            tr("Đã dùng hơn 80%", "More than 80% are used"),
+        ),
+        Notice::SlowInternet => (
+            tr("Internet chậm hơn gói cước", "The internet is slower than what you pay for"),
+            tr("Dưới 80% gói cước", "Less than 80% of it"),
+        ),
+        Notice::Score => (tr("Điểm đánh giá thay đổi", "The score changed"), ""),
         Notice::AcceptedDue => {
             (tr("Đến hẹn xem lại rủi ro", "An accepted risk is to be looked at again"), "")
         }
@@ -265,6 +284,7 @@ impl App {
                 setup_right(&mut columns[1], &mut draft);
                 setup_switches(&mut columns[1], &mut draft, self.data.infra.uses.len());
                 setup_security(&mut columns[1], &mut draft);
+                setup_assessment(&mut columns[1], &mut draft);
                 let ui = &mut columns[1];
                 let changed = draft != saved && !self.monitor_ui.saving;
                 let read = draft.read();
@@ -417,7 +437,9 @@ fn setup_right(ui: &mut Ui, draft: &mut Draft) {
     let m = &mut draft.setup.monitor;
     group(ui, tr("Báo cho tôi khi", "Tell me about"), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        for kind in Notice::ALL.into_iter().filter(|k| !k.is_of_switches() && !k.is_of_security()) {
+        let is_other =
+            |k: &Notice| k.is_of_switches() || k.is_of_security() || k.is_of_assessment();
+        for kind in Notice::ALL.into_iter().filter(|k| !is_other(k)) {
             notice_line(ui, kind, &mut m.kinds);
         }
         ui.add_space(4.0);
@@ -535,6 +557,75 @@ fn setup_security(ui: &mut Ui, draft: &mut Draft) {
         theme::field_label(ui, tr("Báo cho tôi khi", "Tell me about"));
         ui.spacing_mut().item_spacing.y = 2.0;
         for kind in Notice::ALL.into_iter().filter(|k| k.is_of_security()) {
+            notice_line(ui, kind, &mut m.kinds);
+        }
+    });
+}
+
+/// What the service measures and assesses by itself.
+fn setup_assessment(ui: &mut Ui, draft: &mut Draft) {
+    let m = &mut draft.setup.monitor;
+    group(ui, tr("Tự kiểm tra thêm", "More checks"), |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let name = tr("Tìm máy lạ cấp địa chỉ IP", "Look for strange DHCP servers");
+        let about = tr(
+            "Hỏi cả mạng một lần, không nhận địa chỉ nào",
+            "Asks the network once and takes no address",
+        );
+        setting(ui, name, about, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            theme::toggle(ui, &mut m.dhcp);
+            ui.add_enabled_ui(m.dhcp, |ui| {
+                let choices = [60, 180, 360, 720, 1_440];
+                let own = (!choices.contains(&m.dhcp_every)).then_some(m.dhcp_every);
+                let name = |n: u32| match n {
+                    60 => tr("Mỗi giờ", "Every hour").to_string(),
+                    n => trf!("Mỗi {}", "Every {}", crate::i18n::how_long(i64::from(n) * 60)),
+                };
+                let items: Vec<_> = choices.into_iter().chain(own).map(|n| (n, name(n))).collect();
+                if let Some(n) = theme::select(ui, "dhcp-every", 128.0, m.dhcp_every, &items) {
+                    m.dhcp_every = n;
+                }
+            });
+        });
+        let about = tr(
+            "Dùng số liệu đã có, không đo tốc độ internet",
+            "With what is known, without measuring the internet",
+        );
+        setting(ui, tr("Đánh giá mạng", "Assess the network"), about, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            theme::toggle(ui, &mut m.assess);
+            ui.add_enabled_ui(m.assess, |ui| {
+                let day = |d: u8| trf!("Ngày {} hằng tháng", "Day {} of the month", d);
+                let days: Vec<(u8, String)> = (1..=28).map(|d| (d, day(d))).collect();
+                if let Some(day) = theme::select(ui, "assess-day", 164.0, m.assess_day, &days) {
+                    m.assess_day = day;
+                }
+            });
+        });
+        let name = tr("Đo tốc độ internet mỗi tuần", "Measure the internet every week");
+        let about = tr(
+            "Qua máy chủ của Cloudflare, tốn khoảng 700 MB mỗi lần đo",
+            "Over a server of Cloudflare, takes about 700 MB each time",
+        );
+        setting(ui, name, about, |ui| {
+            theme::toggle(ui, &mut m.speed);
+        });
+        ui.add_enabled_ui(m.speed, |ui| {
+            let about = tr("Nên chọn lúc ít người dùng", "Best while hardly anybody works");
+            setting(ui, tr("Lịch", "When"), about, |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(theme::code_input(&mut draft.speed_at, "02:00", 68.0));
+                let days: Vec<(u8, String)> = (0..7).map(|d| (d, day_long(d))).collect();
+                if let Some(day) = theme::select(ui, "speed-day", 112.0, m.speed_day, &days) {
+                    m.speed_day = day;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        theme::field_label(ui, tr("Báo cho tôi khi", "Tell me about"));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for kind in Notice::ALL.into_iter().filter(|k| k.is_of_assessment()) {
             notice_line(ui, kind, &mut m.kinds);
         }
     });

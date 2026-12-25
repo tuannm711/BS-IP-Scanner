@@ -54,7 +54,8 @@ fn is_office(kind: Option<Kind>) -> bool {
     is_server(kind) || matches!(kind, Some(Kind::Computer | Kind::Printer))
 }
 
-fn issues_of(check: Check) -> &'static [Issue] {
+/// The dangers that a check of the security is about.
+pub fn issues_of(check: Check) -> &'static [Issue] {
     match check {
         Check::Exploited => &[Issue::Exploited],
         Check::Password => &[Issue::NoPassword],

@@ -1,6 +1,6 @@
 //! Questions that must be answered before the app goes on. One is open at a time.
 
-use super::{infra, security, update};
+use super::{assess, infra, security, tools, update};
 use super::monitor::asks;
 use super::scan::{explain, explain_ports};
 use crate::app::{App, Dialog, Handled, Screen, Then, Wanted};
@@ -165,6 +165,23 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Service { device, port } => security::asks::service(app, ctx, *device, *port),
         Dialog::FlawFile => security::file::show(app, ctx),
         Dialog::ExportSecurity(parts) => security::export::ask(app, ctx, parts),
+        Dialog::Partner(other) => tools::asks::partner(app, ctx, other),
+        Dialog::Waiting => tools::asks::waiting(app, ctx),
+        Dialog::Internet { remember, then } => {
+            tools::asks::internet(app, ctx, remember, then.as_deref())
+        }
+        Dialog::AllowServer { server, note } => {
+            tools::asks::allow_server(app, ctx, *server, note)
+        }
+        Dialog::AddressRange { text } => tools::asks::address_range(app, ctx, text),
+        Dialog::Firewall => tools::asks::firewall(app, ctx),
+        Dialog::Assess(wish) => assess::asks::begin(app, ctx, wish),
+        Dialog::Assessing => assess::asks::running(app, ctx),
+        Dialog::Points => assess::asks::points(ctx),
+        Dialog::LeaveOut { check, reason } => {
+            assess::asks::leave_out(app, ctx, *check, reason)
+        }
+        Dialog::ExportAssessment(parts) => assess::export::ask(app, ctx, parts),
         Dialog::Update => update::show(app, ctx),
         Dialog::Updated => update::done(app, ctx),
         Dialog::Unsaved { then } => unsaved(app, ctx, *then),

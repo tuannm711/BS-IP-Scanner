@@ -73,6 +73,7 @@ CREATE TABLE dhcp_server (
     PRIMARY KEY (site_id, ip)
 );
 ALTER TABLE monitor ADD COLUMN dhcp INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE monitor ADD COLUMN dhcp_every INTEGER NOT NULL DEFAULT 60;
 ALTER TABLE monitor ADD COLUMN assess INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE monitor ADD COLUMN assess_day INTEGER NOT NULL DEFAULT 25;
 -- It takes some hundred megabytes, so only when the user wants it.

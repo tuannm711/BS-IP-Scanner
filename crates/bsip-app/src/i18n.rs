@@ -50,6 +50,22 @@ pub fn local_seconds(time: i64) -> i64 {
     time + i64::from(local(time).offset().local_minus_utc())
 }
 
+/// The last time that it was this minute on this day of a month. Days are 1 to 28, which every
+/// month has.
+pub fn last_monthly(day: u8, minute: u16, now: i64) -> i64 {
+    use chrono::{Datelike, Months, NaiveTime};
+    let clock = NaiveTime::MIN + chrono::Duration::minutes(minute.into());
+    let today = local(now).date_naive();
+    let day = today.with_day(day.clamp(1, 28).into()).unwrap_or(today);
+    let real = |day: chrono::NaiveDate| {
+        Local.from_local_datetime(&day.and_time(clock)).earliest().map_or(0, |t| t.timestamp())
+    };
+    match real(day) {
+        time if time <= now => time,
+        _ => real(day.checked_sub_months(Months::new(1)).unwrap_or(day)),
+    }
+}
+
 fn local(time: i64) -> DateTime<Local> {
     Local.timestamp_opt(time, 0).earliest().unwrap_or_default()
 }
@@ -186,6 +202,17 @@ pub fn how_long(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn once_a_month() {
+        let at = |m, d, h| Local.with_ymd_and_hms(2026, m, d, h, 0, 0).unwrap().timestamp();
+        assert_eq!(last_monthly(1, 7 * 60, at(12, 24, 9)), at(12, 1, 7));
+        assert_eq!(last_monthly(24, 7 * 60, at(12, 24, 7)), at(12, 24, 7));
+        assert_eq!(last_monthly(24, 7 * 60, at(12, 24, 6)), at(11, 24, 7));
+        assert_eq!(last_monthly(28, 7 * 60, at(3, 1, 9)), at(2, 28, 7));
+        // No month has a day 31 for sure.
+        assert_eq!(last_monthly(31, 7 * 60, at(3, 1, 9)), at(2, 28, 7));
+    }
 
     #[test]
     fn times_near_midnight() {

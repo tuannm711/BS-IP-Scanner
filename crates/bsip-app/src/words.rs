@@ -1,7 +1,8 @@
 //! What outages and notices are called, for the screens, for Windows and for Telegram.
 
 use crate::i18n::{clock, from_to, how_long, moment, tr};
-use crate::{issues, trf};
+use crate::{issues, news, trf};
+use bsip_core::findings::Kind as Found;
 use bsip_core::monitor::incident::{Incident, Others, What};
 use bsip_core::monitor::notice::Kind;
 use bsip_core::monitor::Goal;
@@ -214,6 +215,8 @@ pub enum Fact {
     /// A check of the security found something new. The port of a spot is the place of the
     /// finding.
     Dangers(Kind, Vec<Spot>),
+    /// Something about the whole site. The port of the spot is the place of the finding.
+    Site(Kind, Spot),
     /// What was kept back in the quiet hours, one sentence each.
     Quiet { night: bool, near: Vec<String>, far: Vec<String> },
 }
@@ -227,8 +230,9 @@ impl Fact {
             Fact::Back { .. } | Fact::GatewayBack { .. } | Fact::InternetBack { .. } => "back",
             Fact::New(_) | Fact::FixedIpTaken(_) | Fact::WrongVlan(_) => "new",
             Fact::Switches(Kind::LineDown | Kind::NewSwitch, _) => "lost",
-            Fact::Dangers(Kind::Danger, _) => "lost",
-            Fact::Switches(..) | Fact::Dangers(..) => "new",
+            Fact::Dangers(Kind::Danger, _) | Fact::Site(Kind::DhcpServer, _) => "lost",
+            Fact::Site(Kind::Score, s) if news::is_good(Found::Score, &s.detail) => "back",
+            Fact::Switches(..) | Fact::Dangers(..) | Fact::Site(..) => "new",
             Fact::Slow { .. } => "slow",
             Fact::Quiet { .. } => "summary",
         }
@@ -333,6 +337,19 @@ impl Fact {
             Fact::Dangers(kind, spots) => {
                 let (title, text) = about_dangers(*kind, spots, far, now);
                 (capital(title, &[]), text)
+            }
+            Fact::Site(kind, s) => {
+                let found = match kind {
+                    Kind::DhcpServer => Found::DhcpServer,
+                    Kind::DhcpRoom => Found::DhcpRoom,
+                    Kind::SlowInternet => Found::SlowInternet,
+                    _ => Found::Score,
+                };
+                let name = if far { &s.who.far } else { &s.who.near };
+                let name = name.as_deref().unwrap_or_default();
+                let (title, text) = news::texts(found, name, &s.port, &s.detail, far);
+                let dot = if text.ends_with('.') { "" } else { "." };
+                (title, format!("{text}{dot}"))
             }
             Fact::Quiet { night, near, far: other } => {
                 let lines = if far { other } else { near };
@@ -451,7 +468,6 @@ fn about_switches(kind: Kind, spots: &[Spot], far: bool) -> (String, String) {
 
 /// Title and text of what a check of the security found.
 fn about_dangers(kind: Kind, spots: &[Spot], far: bool, now: i64) -> (String, String) {
-    use bsip_core::findings::Kind as Found;
     let count = spots.len();
     if let [s] = spots {
         let name = who_list(std::slice::from_ref(&s.who), far);
@@ -545,6 +561,11 @@ mod tests {
             let dangers: Vec<Spot> = spots.iter().map(danger).collect();
             all.push(Fact::Dangers(k, dangers[..1].to_vec()));
             all.push(Fact::Dangers(k, dangers));
+        }
+        for k in Kind::ALL.into_iter().filter(|k| k.is_of_assessment()) {
+            let port = "192.168.1.88".to_string();
+            let detail = if k == Kind::DhcpServer { "192.168.0.1" } else { "37/41" };
+            all.push(Fact::Site(k, Spot { who: who[0].clone(), port, detail: detail.into() }));
         }
         all.extend(vec![
             Fact::Lost { who: who.clone(), since },

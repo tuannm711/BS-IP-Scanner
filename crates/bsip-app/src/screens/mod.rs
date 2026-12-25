@@ -1,6 +1,7 @@
 //! One file per screen. Each adds its part to [`crate::app::App`].
 
 pub mod about;
+pub mod assess;
 pub mod changes;
 pub mod compare;
 pub mod devices;

@@ -72,6 +72,8 @@ pub struct Settings {
     /// When somebody looked for a newer one, and the day of the newest then.
     pub flaws_checked: i64,
     pub flaws_known: String,
+    /// Who writes the reports for customers.
+    pub report_by: String,
     /// The site that was open last.
     pub site: i64,
 }
@@ -112,6 +114,7 @@ impl Default for Settings {
             flaws_auto: true,
             flaws_checked: 0,
             flaws_known: String::new(),
+            report_by: String::new(),
             site: 0,
         }
     }
@@ -177,6 +180,7 @@ impl Settings {
         s.update_notes = read("update_notes").unwrap_or_default();
         s.version = read("version").unwrap_or_default();
         s.flaws_known = read("flaws_known").unwrap_or_default();
+        s.report_by = read("report_by").unwrap_or_default();
         let whole = |key: &str| read(key).and_then(|t| t.parse().ok()).unwrap_or_default();
         s.update_checked = whole("update_checked");
         s.flaws_checked = whole("flaws_checked");
@@ -220,6 +224,7 @@ impl Settings {
             ("flaws_auto", flag(self.flaws_auto)),
             ("flaws_checked", self.flaws_checked.to_string()),
             ("flaws_known", self.flaws_known.clone()),
+            ("report_by", self.report_by.clone()),
             ("site", self.site.to_string()),
         ]
     }
@@ -288,6 +293,7 @@ mod tests {
             flaws_auto: false,
             flaws_checked: 1_790_000_000,
             flaws_known: "2026-12-20".into(),
+            report_by: "Phòng kỹ thuật".into(),
             site: 7,
         };
         let saved: HashMap<_, _> = s.save().into_iter().collect();
@@ -309,6 +315,7 @@ mod tests {
             update_notes: text(),
             version: text(),
             flaws_known: text(),
+            report_by: text(),
             ..Settings::default()
         };
         assert_eq!(broken, expected);

@@ -2,11 +2,12 @@
 //! `BSIP_DEMO` is set. Names and addresses are invented; nothing is sent anywhere.
 
 use crate::i18n::now;
-use crate::network::Network;
+use crate::network::{Network, Pair, Waiting};
 use crate::screens::tools::Target;
 use crate::service::control::{Control, Status as Installed};
 use crate::service::watch::{Post, SendError};
 use bsip_core::device::{Details, State};
+use bsip_core::dhcp::Offer;
 use bsip_core::identify::{observed, Clue, Field, Question};
 use bsip_core::infra::Reading;
 use bsip_core::mac::Mac;
@@ -23,6 +24,7 @@ use bsip_core::monitor::schedule::{How, Repeat, Schedule};
 use bsip_core::monitor::track::{Answer, Event};
 use bsip_core::monitor::{Goal, Hours, Monitor};
 use bsip_core::snmp::{Login, Trouble};
+use bsip_core::speed::{Progress, Speed, Trouble as NoSpeed};
 use bsip_core::store::{Beat, Files, Sample, State as Watched, Status, Store, StoreError};
 use bsip_core::win::inspect::{Manner, Outcome};
 use bsip_core::target::{parse_targets, COMMON_PORTS};
@@ -226,6 +228,7 @@ impl Network for Demo {
             gateway: Some(ip(1)),
             dns: vec![ip(1)],
             dhcp: None,
+            wireless: false,
         }])
     }
 
@@ -251,6 +254,35 @@ impl Network for Demo {
     fn inspect(&self, ip: Ipv4Addr, port: u16, _: Manner) -> Outcome {
         self.wait(700);
         crate::demo_guard::inspect(ip, port)
+    }
+
+    fn offers(&self, _: &Adapter, stop: &StopFlag) -> io::Result<Vec<Offer>> {
+        for _ in 0..40 {
+            self.wait(100);
+            if stop.is_set() {
+                return Ok(vec![]);
+            }
+        }
+        Ok(crate::demo_rate::offers())
+    }
+
+    fn internet(&self, stop: &StopFlag, tell: &dyn Fn(Progress)) -> Result<Speed, NoSpeed> {
+        crate::demo_rate::internet(if self.quick { 0 } else { 8 }, stop, tell)
+    }
+
+    fn measure_with(
+        &self,
+        ip: Ipv4Addr,
+        code: &str,
+        stop: &StopFlag,
+        tell: &dyn Fn(Progress),
+    ) -> Pair {
+        let seconds = if self.quick { 0 } else { 8 };
+        crate::demo_rate::measure_with(ip, code, seconds, stop, tell)
+    }
+
+    fn wait_for(&self, _: Ipv4Addr, stop: &StopFlag, tell: &(dyn Fn(Waiting) + Sync)) -> Pair {
+        crate::demo_rate::wait_for(stop, tell)
     }
 }
 
@@ -343,6 +375,7 @@ pub fn from_env(folder: &Path) -> Option<Demo> {
             fill_monitoring(&path, kind == "elsewhere").expect("the demonstration can be saved");
             crate::demo_gear::fill(&path).expect("the demonstration can be saved");
             crate::demo_guard::fill(&path).expect("the demonstration can be saved");
+            crate::demo_rate::fill(&path).expect("the demonstration can be saved");
         }
     }
     Some(Demo { elsewhere: kind == "elsewhere", quick: false })

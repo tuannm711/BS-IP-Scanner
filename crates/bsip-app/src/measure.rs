@@ -1,9 +1,11 @@
-//! Continuous ping and traceroute. Each measurement has a thread of its own and tells the window
+//! Continuous ping, traceroute and the way watched over time. Each measurement has a thread of
+//! its own and tells the window
 //! what it saw.
 
 use crate::network::Network;
 use bsip_core::diag::{trace, Hop, Reached};
 use bsip_core::probe::{Echo, Prober};
+use bsip_core::route::{self, Answer};
 use bsip_core::scan::StopFlag;
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -20,6 +22,8 @@ pub enum News {
     Ping { id: u64, at: Instant, ms: Option<f32> },
     Hop { id: u64, hop: Hop },
     Traced { id: u64, reached: Reached },
+    /// How all hops of a watched way answered in one round.
+    Round { id: u64, answers: Vec<Answer> },
 }
 
 /// The address the user means, and its name. An address on many devices is none.
@@ -77,4 +81,14 @@ pub fn way(id: u64, text: &str, network: &dyn Network, stop: &StopFlag, tell: im
     let Some(ip) = begin(id, text, prober.as_ref(), &tell) else { return };
     let reached = trace(ip, prober.as_ref(), stop, |hop| tell(News::Hop { id, hop }));
     tell(News::Traced { id, reached });
+}
+
+/// Asks every hop once a second until it is stopped.
+pub fn watch(id: u64, text: &str, network: &dyn Network, stop: &StopFlag, tell: impl Fn(News)) {
+    let Ok(prober) = network.prober() else {
+        return tell(News::Found { id, ip: None, name: None });
+    };
+    let Some(ip) = begin(id, text, prober.as_ref(), &tell) else { return };
+    let show = |answers| tell(News::Round { id, answers });
+    route::watch(ip, prober.as_ref(), stop, EVERY, show);
 }

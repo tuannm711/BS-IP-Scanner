@@ -180,7 +180,7 @@ fn paper(sheet: Sheet, pdf: bool) -> Act {
 fn font(style: Style, scale: f32) -> egui::FontId {
     let size = style.size() * scale;
     match style {
-        Style::Title | Style::Head => theme::semi(size),
+        Style::Title | Style::Head | Style::Score => theme::semi(size),
         Style::Body | Style::Small => theme::regular(size),
         Style::Code | Style::Key => theme::mono(size),
     }
@@ -918,6 +918,12 @@ fn paint_page(ui: &Ui, rect: Rect, scale: f32, page: &[Piece]) {
                 let x = (rect.left() + 48.0 * scale)..=(rect.right() - 48.0 * scale);
                 let line = Stroke::new(1.0_f32, Color32::from_rgb(0xDD, 0xDF, 0xEC));
                 painter.hline(x, rect.top() + y * scale, line);
+            }
+            Piece::Area { x, y, width, height, ink } => {
+                let (r, g, b) = ink.rgb();
+                let area = vec2(*width, *height) * scale;
+                let place = Rect::from_min_size(rect.min + vec2(*x, *y) * scale, area);
+                painter.rect_filled(place, CornerRadius::ZERO, Color32::from_rgb(r, g, b));
             }
             Piece::Text { x, y, text, style, grey: is_grey } => {
                 let at = rect.min + vec2(*x, *y) * scale;

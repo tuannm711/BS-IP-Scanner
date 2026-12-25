@@ -8,9 +8,11 @@ use crate::flaws;
 use crate::i18n::{now, tr};
 use crate::infra::Infra;
 use crate::measure::{self, News};
-use crate::network::{connections, Connection, Network};
+use crate::network::{connections, Connection, Network, Waiting};
+use crate::rating::{self, Rating};
 use crate::reading::{self, Answer, Fault, Refusal};
 use crate::run::{identities, known, run_scan, save_clues, Step};
+use crate::searching::{self, Found};
 use crate::service::control::Control;
 use crate::service::watch::{Post, SendError};
 use crate::service::secret::{self, Purpose};
@@ -19,6 +21,7 @@ use crate::settings::Settings;
 use crate::shield::{self, Shield};
 use crate::update::{self, Shop, Version};
 use crate::watching::{History, ServiceNow, Setup, Watching};
+use bsip_core::assess::Check as Point;
 use bsip_core::identify::Identity;
 use bsip_core::diff::{compare, Change};
 use bsip_core::export::{self, Table};
@@ -29,12 +32,14 @@ use bsip_core::monitor::{Goal, Hours};
 use bsip_core::scan::{self, Clues, Host, ScanOptions, StopFlag};
 use bsip_core::security::judge::{Danger, Issue};
 use bsip_core::security::known::Known;
-use bsip_core::site::Site;
+use bsip_core::site::{Presence, Site};
+use bsip_core::speed::{Partner, Progress, Speed, Trouble as SpeedTrouble};
 use bsip_core::store::{
     Access, HandledFinding, OpenFinding, ScanLine, Sighting, SiteNumbers, Status, Store,
     StoreError, Summary,
 };
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -102,6 +107,18 @@ enum Cmd {
     Accept(i64, Vec<Danger>, String, i64),
     Unaccept(i64, i64),
     SaveDangerNote(i64, Issue, String),
+    /// Who hands out addresses.
+    Searched(i64, Result<Found, Refusal>),
+    AllowServer(i64, Ipv4Addr, bool, String),
+    SaveRange(i64, (Ipv4Addr, Ipv4Addr)),
+    /// The user agrees to measure with the server on the internet, now and later.
+    AgreeSpeed,
+    /// What was measured: the internet, perhaps over Wi-Fi, or another computer.
+    SaveSpeed(i64, Option<Partner>, Speed, bool),
+    /// Judges the site with what is known.
+    Assess(i64),
+    /// A point of the assessment does not apply here, for a reason; None takes that back.
+    LeaveOut(i64, Point, Option<String>),
     /// Opens the file of known weaknesses, and what was in it.
     OpenFlaws,
     Flaws(Option<Arc<Known>>),
@@ -166,6 +183,18 @@ pub enum CheckNews {
     Refused(Refusal),
 }
 
+/// How far a measurement of the speed is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpeedNews {
+    Told(Progress),
+    /// This computer waits at this address for another one that has this code.
+    Waits(Ipv4Addr, String),
+    /// The other one is there.
+    Came(Partner),
+    Ended(Result<Speed, SpeedTrouble>),
+    Refused(Refusal),
+}
+
 /// What was asked of Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asked {
@@ -186,6 +215,7 @@ pub struct SiteData {
     pub scans: Vec<ScanLine>,
     pub infra: Arc<Infra>,
     pub shield: Arc<Shield>,
+    pub rating: Arc<Rating>,
 }
 
 #[derive(Debug)]
@@ -207,6 +237,11 @@ pub enum Msg {
     Reading(i64, ReadNews),
     /// About the security of this site.
     Checking(i64, CheckNews),
+    /// Who hands out addresses at this site, or why nobody was asked.
+    Searched(i64, Result<Found, Refusal>),
+    Speed(i64, SpeedNews),
+    /// This site was judged: the score before and now.
+    Assessed(i64, Option<u32>, Option<u32>),
     /// About the file of known weaknesses.
     Flaws(flaws::News),
     Book(BookNews),
@@ -593,6 +628,122 @@ impl Worker {
         stop
     }
 
+    /// Asks every hop on the way again and again until the flag is set.
+    pub fn watch_way(&self, id: u64, text: String) -> StopFlag {
+        let stop = StopFlag::default();
+        let (network, out) = (self.outside.network.clone(), self.out.clone());
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            let tell = |news| out.send(Msg::Measured(news));
+            measure::watch(id, &text, network.as_ref(), &stopped, tell);
+        });
+        stop
+    }
+
+    /// Looks who hands out addresses; [`Msg::Searched`] tells it. Nothing is told or saved when
+    /// it was stopped.
+    pub fn search_servers(&self, site: Site) -> StopFlag {
+        let stop = StopFlag::default();
+        let (network, tx, stopped) =
+            (self.outside.network.clone(), self.tx.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let found = searching::search(network.as_ref(), &site, &stopped);
+            if !stopped.is_set() {
+                let _ = tx.send(Cmd::Searched(site.id, found));
+            }
+        });
+        stop
+    }
+    pub fn allow_server(&self, site: i64, server: Ipv4Addr, allowed: bool, note: String) {
+        self.send(Cmd::AllowServer(site, server, allowed, note));
+    }
+    pub fn save_range(&self, site: i64, range: (Ipv4Addr, Ipv4Addr)) {
+        self.send(Cmd::SaveRange(site, range));
+    }
+
+    pub fn agree_speed(&self) {
+        self.send(Cmd::AgreeSpeed);
+    }
+
+    /// Measures the internet; [`Msg::Speed`] tells how it goes. The user has agreed to it.
+    pub fn measure_internet(&self, site: Site) -> StopFlag {
+        self.measure_speed(site, |network, _, stop, tell| {
+            let done = network.internet(stop, &|p| tell(SpeedNews::Told(p)));
+            let wireless = rating::is_wireless(network);
+            done.map(|speed| (None, speed, wireless))
+        })
+    }
+
+    /// Measures with the computer that waits at this address.
+    pub fn measure_with(&self, site: Site, ip: Ipv4Addr, code: String) -> StopFlag {
+        self.measure_speed(site, move |network, _, stop, tell| {
+            let done = network.measure_with(ip, &code, stop, &|p| tell(SpeedNews::Told(p)));
+            done.map(|(partner, speed)| (Some(partner), speed, false))
+        })
+    }
+
+    /// Lets another computer measure with this one, once.
+    pub fn wait_for_partner(&self, site: Site) -> StopFlag {
+        self.measure_speed(site, |network, own, stop, tell| {
+            let done = network.wait_for(own, stop, &|news| match news {
+                Waiting::Code(code) => tell(SpeedNews::Waits(own, code)),
+                Waiting::Came(partner) => tell(SpeedNews::Came(partner)),
+            });
+            done.map(|(partner, speed)| (Some(partner), speed, false))
+        })
+    }
+
+    /// Measures on a thread of its own, when the computer is at the site. `work` gets the address
+    /// of this computer there.
+    fn measure_speed(
+        &self,
+        site: Site,
+        work: impl FnOnce(
+                &dyn Network,
+                Ipv4Addr,
+                &StopFlag,
+                &(dyn Fn(SpeedNews) + Sync),
+            ) -> Result<(Option<Partner>, Speed, bool), SpeedTrouble>
+            + Send
+            + 'static,
+    ) -> StopFlag {
+        let stop = StopFlag::default();
+        let (network, out, tx) =
+            (self.outside.network.clone(), self.out.clone(), self.tx.clone());
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            let id = site.id;
+            let all = connections(network.as_ref()).unwrap_or_default();
+            if let Err(refusal) = reading::is_here(&site, &all) {
+                return out.send(Msg::Speed(id, SpeedNews::Refused(refusal)));
+            }
+            let is_here = |c: &&Connection| site.presence(c.gateway_mac) == Presence::Here;
+            let own = all.iter().find(is_here).or(all.first());
+            let own = own.map_or(Ipv4Addr::UNSPECIFIED, |c| c.adapter.ip);
+            let out = std::sync::Mutex::new(out);
+            let tell = |news| {
+                if let Ok(out) = out.lock() {
+                    out.send(Msg::Speed(id, news));
+                }
+            };
+            match work(network.as_ref(), own, &stopped, &tell) {
+                Ok((partner, speed, wireless)) => {
+                    let _ = tx.send(Cmd::SaveSpeed(id, partner, speed, wireless));
+                }
+                Err(trouble) => tell(SpeedNews::Ended(Err(trouble))),
+            }
+        });
+        stop
+    }
+
+    /// Judges a site with what is known now; [`Msg::Assessed`] tells the score.
+    pub fn assess(&self, site: i64) {
+        self.send(Cmd::Assess(site));
+    }
+    pub fn leave_out(&self, site: i64, point: Point, reason: Option<String>) {
+        self.send(Cmd::LeaveOut(site, point, reason));
+    }
+
     /// Asks for a file and lets `write` fill it; [`Msg::Exported`] tells the end.
     pub fn write_file(&self, files: rfd::FileDialog, write: Writer) {
         let out = self.out.clone();
@@ -730,6 +881,17 @@ impl Keeper {
                     Ok(())
                 }
                 Ok(Cmd::Book(ask)) => data.store().map(|store| self.profiles(store, book, *ask)),
+                Ok(Cmd::Assess(site)) => {
+                    data.store().and_then(|store| self.assess(store, book, site))
+                }
+                Ok(Cmd::SaveSpeed(site, partner, speed, wireless)) => data.store().and_then(|s| {
+                    let _ = take_plan(s, site, book);
+                    self.save_speed(s, site, (partner, speed, wireless))
+                }),
+                Ok(Cmd::Searched(site, found)) => data.store().and_then(|store| {
+                    let _ = take_plan(store, site, book);
+                    self.searched(store, site, found)
+                }),
                 Ok(cmd) => data.store().and_then(|store| self.handle(store, cmd)),
                 Err(RecvTimeoutError::Timeout) => Ok(()),
             };
@@ -932,11 +1094,77 @@ impl Keeper {
         }
     }
 
+    fn assess(&self, store: &mut Store, book: &Shared, site: i64) -> Result<(), StoreError> {
+        let known = self.known(store);
+        let done = rating::assess(store, site, Some(book), known.as_deref(), now());
+        let sent = self.send_data(store, site);
+        // The window waits for this message, also when it failed.
+        let (before, score) = *done.as_ref().unwrap_or(&(None, None));
+        self.out.send(Msg::Assessed(site, before, score));
+        done.and(sent)
+    }
+
+    fn save_speed(
+        &self,
+        store: &mut Store,
+        site: i64,
+        (partner, speed, wireless): (Option<Partner>, Speed, bool),
+    ) -> Result<(), StoreError> {
+        let saved = match &partner {
+            None => rating::keep_internet(store, site, &speed, wireless, now()).map(|_| ()),
+            Some(_) => store.save_speed(site, partner.as_ref(), &speed, wireless, now()),
+        };
+        self.out.send(Msg::Speed(site, SpeedNews::Ended(Ok(speed))));
+        saved?;
+        self.send_data(store, site)?;
+        self.send_sites(store)
+    }
+
+    fn searched(
+        &self,
+        store: &mut Store,
+        site: i64,
+        found: Result<Found, Refusal>,
+    ) -> Result<(), StoreError> {
+        let all = store.sites();
+        let the_site = all.map(|all| all.into_iter().find(|s| s.id == site));
+        let kept = match (&found, the_site) {
+            (Ok(found), Ok(Some(s))) => searching::keep(store, &s, found, now())
+                .and_then(|_| searching::settle_room(store, site, now()))
+                .map(|_| ()),
+            (_, Err(e)) => Err(e),
+            _ => Ok(()),
+        };
+        self.out.send(Msg::Searched(site, found));
+        kept?;
+        self.send_data(store, site)?;
+        self.send_sites(store)
+    }
+
     fn handle(&mut self, store: &mut Store, cmd: Cmd) -> Result<(), StoreError> {
         match cmd {
             // The loop does these itself.
             Cmd::Close | Cmd::Book(_) | Cmd::TurnOn(_) | Cmd::TurnOff { .. } => {}
-            Cmd::OpenFlaws => {}
+            Cmd::OpenFlaws | Cmd::Assess(_) | Cmd::SaveSpeed(..) | Cmd::Searched(..) => {}
+            Cmd::AllowServer(site, server, allowed, note) => {
+                store.allow_server(site, server, allowed, &note, now())?;
+                self.send_data(store, site)?;
+                self.send_sites(store)?;
+            }
+            Cmd::SaveRange(site, range) => {
+                store.save_range(site, Some(range))?;
+                searching::settle_room(store, site, now())?;
+                self.send_data(store, site)?;
+                self.send_sites(store)?;
+            }
+            Cmd::AgreeSpeed => {
+                store.set_setting(rating::AGREED, "1")?;
+                self.send_data(store, self.site)?;
+            }
+            Cmd::LeaveOut(site, point, reason) => {
+                store.leave_out(site, point, reason.as_deref(), now())?;
+                self.send_data(store, site)?;
+            }
             Cmd::Flaws(known) => {
                 let day = known.as_ref().map(|k| k.date.clone());
                 let is_new = day != self.known.as_ref().map(|k| k.date.clone());
@@ -1279,8 +1507,17 @@ impl Keeper {
             open: store.open_findings(site)?,
             handled: store.handled_findings(site, 20)?,
             scans: store.scan_list(site)?,
+            rating: Arc::new(Rating::load(store, site, now())?),
         })));
         Ok(())
+    }
+}
+
+/// What the open profile says about the line of a site.
+fn take_plan(store: &Store, site: i64, book: &Shared) -> Result<(), StoreError> {
+    match store.sites()?.into_iter().find(|s| s.id == site) {
+        Some(site) => rating::take_plan(store, &site, book),
+        None => Ok(()),
     }
 }
 
@@ -1371,6 +1608,7 @@ mod tests {
                 gateway: Some(ip(1)),
                 dns: vec![],
                 dhcp: None,
+                wireless: false,
             }])
         }
         fn prober(&self) -> io::Result<Box<dyn Prober + Send>> {

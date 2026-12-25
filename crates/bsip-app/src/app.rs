@@ -5,14 +5,15 @@ use crate::i18n::{self, now, tr};
 use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection};
 use crate::screens::{
-    compare, devices, dialogs, infra, monitor, profiles, scan, security, sites, start, tools,
-    update,
+    assess, compare, devices, dialogs, infra, monitor, profiles, scan, security, sites, start,
+    tools, update,
 };
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
 use crate::watching::{ServiceNow, Watching};
 use crate::worker::{Asked, End, Live, Msg, Outside, SiteData, Worker};
 use crate::{icons, titlebar, trf, DATA_FILE, NAME};
+use bsip_core::assess::Check as Point;
 use bsip_core::identify::Identity;
 use bsip_core::scan::{Host, Phase, ScanOptions, StopFlag};
 use bsip_core::security::judge::Issue;
@@ -35,6 +36,7 @@ pub enum Screen {
     Devices,
     Infra,
     Security,
+    Assess,
     Monitor,
     Changes,
     Tools,
@@ -110,6 +112,26 @@ pub enum Dialog {
     /// The list of known weaknesses.
     FlawFile,
     ExportSecurity(security::export::Parts),
+    /// The computer to measure the speed with.
+    Partner(tools::asks::Other),
+    /// This computer waits for another one.
+    Waiting,
+    /// May the speed of the internet be measured?
+    /// An assessment that needs it goes on then.
+    Internet { remember: bool, then: Option<Box<assess::asks::Wish>> },
+    /// Does this server of addresses belong here?
+    AllowServer { server: Ipv4Addr, note: String },
+    /// The range that the server of the site hands out.
+    AddressRange { text: String },
+    /// How to let the answers of such servers in.
+    Firewall,
+    /// What to measure again before the site is judged.
+    Assess(assess::asks::Wish),
+    Assessing,
+    /// How the points are counted.
+    Points,
+    LeaveOut { check: Point, reason: String },
+    ExportAssessment(assess::export::Parts),
     /// A newer version of the app, however far it is.
     Update,
     /// This is the first start of a new version.
@@ -139,6 +161,10 @@ pub enum Then {
     Infra(infra::View),
     /// Go to the security, to this part.
     Shield(security::View),
+    /// Go to the assessment, to this part.
+    Rate(assess::View),
+    /// Go to this tool.
+    Tool(tools::Tab),
     /// Go to monitoring, to this part of it.
     Watch(monitor::View),
     /// Open a customer profile.
@@ -184,6 +210,13 @@ pub struct App {
     /// A check of the security that runs now.
     pub guarding: Option<security::Running>,
     pub security_ui: security::SecurityUi,
+    /// A search for servers of addresses that runs now.
+    pub searching: Option<tools::servers::Searching>,
+    /// A measurement of the speed that runs now.
+    pub measuring: Option<tools::speed::Measuring>,
+    /// An assessment that runs now.
+    pub assessing: Option<assess::run::Assessing>,
+    pub assess_ui: assess::AssessUi,
     /// The list of known weaknesses.
     pub file: security::file::File,
     /// What the last scan found out, until it is saved.
@@ -273,6 +306,10 @@ impl App {
             infra_ui: Default::default(),
             guarding: None,
             security_ui: Default::default(),
+            searching: None,
+            measuring: None,
+            assessing: None,
+            assess_ui: Default::default(),
             file: Default::default(),
             found: BTreeMap::new(),
             ended: None,
@@ -328,6 +365,7 @@ impl App {
         self.tools_ui = Default::default();
         self.infra_ui = Default::default();
         self.security_ui = Default::default();
+        self.assess_ui = Default::default();
         self.asking = self.asking.take().filter(|a| a.ended.is_none());
         self.scan_ui.targets = self.site().map(sites::range_text).unwrap_or_default();
         self.rows_old = true;
@@ -479,6 +517,9 @@ impl App {
                 Msg::Service(service) => self.got_service(*service),
                 Msg::Update(news) => self.update_news(news),
                 Msg::Checking(site, news) => self.check_news(site, news),
+                Msg::Searched(site, found) => self.servers_news(site, found),
+                Msg::Speed(site, news) => self.speed_news(site, news),
+                Msg::Assessed(site, before, score) => self.assessed(site, before, score),
                 Msg::Flaws(news) => self.file_news(news),
                 Msg::Watching(w) if w.site == self.settings.site => {
                     self.watching = *w;
@@ -740,6 +781,14 @@ impl App {
                 self.go(Screen::Security);
                 self.show_security(view);
             }
+            Then::Rate(view) => {
+                self.go(Screen::Assess);
+                self.show_assessment(view);
+            }
+            Then::Tool(tab) => {
+                self.go(Screen::Tools);
+                self.tools_ui.tab = tab;
+            }
             Then::Watch(view) => {
                 self.go(Screen::Monitor);
                 self.monitor_ui.view = view;
@@ -750,6 +799,7 @@ impl App {
             }
             Then::Ping(ip) => {
                 self.go(Screen::Tools);
+                self.tools_ui.tab = tools::Tab::Ping;
                 self.add_ping(&ip.to_string());
             }
             Then::Update => self.install_update(),
@@ -814,6 +864,7 @@ impl App {
     /// Everything of one frame.
     pub fn frame(&mut self, ctx: &egui::Context) {
         self.poll();
+        self.go_on_assessing();
         let had_dialog = self.dialog.is_some();
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_now {
             // Not again while it already waits for the scan to stop, and never between the two
@@ -843,6 +894,7 @@ impl App {
             Screen::Devices => self.devices_screen(ui),
             Screen::Infra => self.infra_screen(ui),
             Screen::Security => self.security_screen(ui),
+            Screen::Assess => self.assess_screen(ui),
             Screen::Monitor => self.monitor_screen(ui),
             Screen::Changes => self.changes_screen(ui),
             Screen::Tools => self.tools_screen(ui),
@@ -906,6 +958,7 @@ impl App {
                 (S::Devices, icons::DEVICES, Tile::Blue, tr("Thiết bị", "Devices"), 0),
                 (S::Infra, icons::NETWORK, Tile::Lime, tr("Hạ tầng", "Network"), 0),
                 (S::Security, icons::SECURITY, Tile::Magenta, tr("Bảo mật", "Security"), 0),
+                (S::Assess, icons::CHART, Tile::Cyan, tr("Đánh giá", "Assessment"), 0),
                 (S::Monitor, icons::GAUGE, Tile::Orange, tr("Giám sát", "Monitoring"), 0),
                 (S::Changes, icons::BELL, Tile::Yellow, tr("Thay đổi", "Changes"), open),
                 (S::Tools, icons::PULSE, Tile::Teal, tr("Công cụ", "Tools"), 0),
@@ -937,6 +990,7 @@ impl App {
                     // From one switch back to the map.
                     S::Infra => Then::Infra(infra::View::Map),
                     S::Security => Then::Shield(security::View::Issues),
+                    S::Assess => Then::Rate(assess::View::Overview),
                     screen => Then::Go(screen),
                 });
             }
@@ -1134,11 +1188,12 @@ mod tests {
     use bsip_core::store::Store;
     use bsip_core::target::parse_targets;
 
-    const SCREENS: [Screen; 11] = [
+    const SCREENS: [Screen; 12] = [
         Screen::Scan,
         Screen::Devices,
         Screen::Infra,
         Screen::Security,
+        Screen::Assess,
         Screen::Monitor,
         Screen::Changes,
         Screen::Tools,
@@ -1920,6 +1975,175 @@ mod tests {
         security::export::write_both(&t.ctx, &infra, &shield, &std::env::temp_dir());
     }
 
+    /// The office with everything that was measured and three assessments.
+    fn rated(name: &str) -> Test {
+        let mut t = filled(name, |file| {
+            crate::demo::fill_monitoring(file, false).unwrap();
+            crate::demo_gear::fill(file).unwrap();
+            crate::demo_guard::fill(file).unwrap();
+            crate::demo_rate::fill(file).unwrap();
+        });
+        t.wait(|a| a.data.rating.assessments.len() == 3);
+        t
+    }
+
+    #[test]
+    fn every_view_of_the_assessment_is_filled_and_english() {
+        use assess::View;
+        let mut t = rated("assessment");
+        let views = [
+            (View::Overview, vec!["of 100", "Do this first", "Turn off DHCP on TL-WA1201"]),
+            (View::Tasks, vec!["Plan it", "Why", "How", "Does not apply here"]),
+            (View::Checks, vec!["No Telnet and no FTP", "Failed", "0 / 3"]),
+            (View::History, vec!["The score over time", "Now fine: Devices have names"]),
+        ];
+        for (view, wanted) in views {
+            t.app().attempt(Then::Rate(view));
+            t.frame();
+            let texts = t.frame();
+            for want in wanted {
+                assert!(texts.iter().any(|x| x.contains(want)), "{want} in {texts:?}");
+            }
+            check_english(t.app(), &texts);
+        }
+        for tab in [tools::Tab::Way, tools::Tab::Servers, tools::Tab::Speed] {
+            t.app().tools_ui.way = Some(crate::demo_rate::way());
+            t.app().attempt(Then::Tool(tab));
+            t.frame();
+            let texts = t.frame();
+            assert!(texts.len() > 30, "{texts:?}");
+            check_english(t.app(), &texts);
+        }
+        // Everything that is to do leads somewhere, and is explained.
+        let rating = t.app().data.rating.clone();
+        for task in bsip_core::assess::tasks(&rating.last().unwrap().outcomes) {
+            t.app().attempt(Then::Rate(View::Tasks));
+            t.app().assess_ui.task = Some(task.check);
+            t.frame();
+            let texts = t.frame();
+            check_english(t.app(), &texts);
+        }
+    }
+
+    #[test]
+    fn the_questions_about_the_assessment_can_be_read_and_left() {
+        use bsip_core::assess::Check;
+        let mut t = rated("rate-asks");
+        let server = [192, 168, 1, 88].into();
+        let all = [
+            Dialog::Assess(Default::default()),
+            Dialog::Points,
+            Dialog::LeaveOut { check: Check::Watched, reason: String::new() },
+            Dialog::ExportAssessment(Default::default()),
+            Dialog::Partner(Default::default()),
+            Dialog::Internet { remember: true, then: None },
+            Dialog::AllowServer { server, note: String::new() },
+            Dialog::AddressRange { text: "192.168.1.100-192.168.1.140".into() },
+            Dialog::Firewall,
+        ];
+        for dialog in all {
+            t.app().dialog = Some(dialog);
+            t.frame();
+            let with = t.frame();
+            check_english(t.app(), &with);
+            t.frame_with(key(egui::Key::Escape));
+            assert!(t.app().dialog.is_none(), "Escape leaves it: {with:?}");
+        }
+        assert!(t.app().measuring.is_none() && t.app().assessing.is_none(), "nothing began");
+        // Who does not want the internet measured goes back to the question.
+        let wish = assess::asks::Wish { speed: true, allowed: true, ..Default::default() };
+        t.app().dialog = Some(Dialog::Internet { remember: true, then: Some(Box::new(wish)) });
+        t.frame();
+        t.frame_with(key(egui::Key::Escape));
+        assert!(matches!(&t.app().dialog, Some(Dialog::Assess(w)) if !w.speed && w.allowed));
+        assert!(!t.app().data.rating.agreed);
+        // The code for the other computer, until the question is closed.
+        t.app().dialog = None;
+        t.app().wait_for_partner();
+        t.wait(|a| a.measuring.as_ref().is_some_and(|m| m.waits.is_some()));
+        t.frame();
+        let texts = t.frame();
+        assert!(texts.iter().any(|x| x == "482 913"), "{texts:?}");
+        t.frame_with(key(egui::Key::Escape));
+        t.wait(|a| a.measuring.is_none());
+        assert!(t.app().dialog.is_none());
+    }
+
+    #[test]
+    fn an_assessment_measures_what_is_wished_and_counts() {
+        let mut t = rated("assessing");
+        t.app().attempt(Then::Rate(assess::View::Overview));
+        let speeds = t.app().data.rating.speeds.len();
+        let scans = t.app().data.scans.len();
+        let searched = t.app().data.rating.line.searched;
+        let wish = assess::asks::Wish {
+            scan: true,
+            security: true,
+            servers: true,
+            speed: true,
+            allowed: true,
+        };
+        t.app().begin_assessing(&wish);
+        t.frame();
+        let texts = t.frame();
+        check_english(t.app(), &texts);
+        t.wait(|a| a.assessing.is_none());
+        t.wait(|a| a.data.rating.assessments.len() == 4 && a.data.rating.speeds.len() > speeds);
+        assert!(t.app().data.scans.len() > scans);
+        assert!(t.app().data.rating.line.searched > searched);
+        assert!(t.app().dialog.is_none() && t.app().screen == Screen::Assess);
+
+        // Stopped: nothing is saved, and nothing goes on.
+        t.app().begin_assessing(&wish);
+        t.frame();
+        t.app().stop_assessing();
+        t.wait(|a| a.running.is_none() && !a.identifying);
+        assert!(t.app().assessing.is_none() && t.app().guarding.is_none());
+        assert_eq!(t.app().data.rating.assessments.len(), 4);
+    }
+
+    #[test]
+    fn a_check_that_does_not_apply_is_not_counted_until_it_is_taken_back() {
+        use bsip_core::assess::{Check, Mark};
+        let mut t = rated("left-out");
+        let (site, before) = (t.app().data.site, t.app().data.rating.last().unwrap().score);
+        t.app().worker.leave_out(site, Check::OneServer, Some("Guests".into()));
+        t.wait(|a| !a.data.rating.left_out.is_empty());
+        let mark = |t: &mut Test| {
+            t.app().data.rating.last().unwrap().outcome(Check::OneServer).unwrap().mark.clone()
+        };
+        assert_eq!(mark(&mut t), Mark::LeftOut);
+        assert!(t.app().data.rating.last().unwrap().score > before);
+        t.app().worker.leave_out(site, Check::OneServer, None);
+        t.wait(|a| a.data.rating.left_out.is_empty());
+        t.app().worker.assess(site);
+        t.wait(|a| a.data.rating.assessments.len() == 4);
+        assert_eq!(mark(&mut t), Mark::Points(0));
+    }
+
+    #[test]
+    fn the_report_of_the_assessment_has_no_addresses_unless_wanted() {
+        let mut t = rated("rate-report");
+        t.frame();
+        let without = assess::export::everything(t.app(), false);
+        assert!(without.contains("Turn off Telnet") && without.contains("Company, "));
+        assert!(!without.contains("192.168."), "{without}");
+        assert!(!without.contains("00:1D:AA"));
+        assert!(!vietnamese(&without.replace("Văn phòng chính", "")));
+        let with = assess::export::everything(t.app(), true);
+        assert!(with.contains("192.168.0.1"));
+    }
+
+    #[test]
+    #[ignore = "needs the PDF printer of Windows"]
+    fn the_report_of_the_assessment_can_be_opened() {
+        let mut t = rated("rate-paper");
+        crate::i18n::set_english(false);
+        let _ = std::fs::remove_file(std::env::temp_dir().join("bsip-assessment.pdf"));
+        let ctx = t.ctx.clone();
+        assess::export::write_both(&ctx, t.app(), &std::env::temp_dir());
+    }
+
     #[test]
     fn every_view_of_the_network_is_filled_and_english() {
         use infra::View;
@@ -1953,7 +2177,7 @@ mod tests {
             check_english(t.app(), &texts);
         }
         t.app().go(Screen::Tools);
-        t.app().tools_ui.finds = true;
+        t.app().tools_ui.tab = tools::Tab::Place;
         t.app().tools_ui.search.ask("192.168.1.142");
         t.frame();
         let texts = t.frame();

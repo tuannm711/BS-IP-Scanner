@@ -4,7 +4,7 @@
 
 use crate::i18n::tr;
 use crate::infra::Infra;
-use crate::network::{connections, presence, Network};
+use crate::network::{connections, presence, Connection, Network};
 use crate::service::secret::{self, Purpose};
 use bsip_core::findings::Finding;
 use bsip_core::infra::change::{compare, seats, Side};
@@ -128,8 +128,11 @@ pub fn jobs(store: &Store, site: i64, only: Option<&[i64]>) -> Result<Vec<Job>, 
 
 /// Asks which network this is.
 pub fn may_ask(network: &dyn Network, site: &Site) -> Result<(), Refusal> {
-    let all = connections(network).unwrap_or_default();
-    match presence(site, &all) {
+    is_here(site, &connections(network).unwrap_or_default())
+}
+
+pub fn is_here(site: &Site, all: &[Connection]) -> Result<(), Refusal> {
+    match presence(site, all) {
         _ if all.is_empty() => Err(Refusal::NoNetwork),
         Presence::Here => Ok(()),
         Presence::Elsewhere => Err(Refusal::Elsewhere),

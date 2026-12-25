@@ -10,6 +10,7 @@ fn adapter() -> Adapter {
         gateway: None,
         dns: vec![],
         dhcp: None,
+        wireless: false,
     }
 }
 

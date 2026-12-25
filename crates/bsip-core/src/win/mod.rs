@@ -49,6 +49,8 @@ unsafe fn ipv4(address: &SOCKET_ADDRESS) -> Option<Ipv4Addr> {
 
 /// Connected IPv4 adapters, those with a gateway first.
 pub fn adapters() -> io::Result<Vec<Adapter>> {
+    /// `IF_TYPE_IEEE80211`
+    const WI_FI: u32 = 71;
     let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
     let mut size = 16 * 1024u32;
     // u64 keeps the buffer aligned for the structures inside.
@@ -84,6 +86,7 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                 server = s.Next;
             }
             let dhcp = ipv4(&a.Dhcpv4Server);
+            let wireless = a.IfType == WI_FI;
             let mac = (a.PhysicalAddressLength == 6)
                 .then(|| a.PhysicalAddress[..6].try_into().ok().and_then(Mac::from_device))
                 .flatten();
@@ -99,6 +102,7 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                         gateway,
                         dns: dns.clone(),
                         dhcp,
+                        wireless,
                     });
                 }
             }

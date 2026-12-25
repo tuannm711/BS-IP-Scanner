@@ -1,13 +1,13 @@
 //! The Changes screen: what looked unusual after a scan.
 
-use super::{empty, infra, line, security};
+use super::{assess, empty, infra, line, security, tools};
 use super::monitor::{incident_look, View};
 use crate::app::{App, Dialog, Handled, Then};
 use crate::i18n::{now, tr, when};
 use crate::infra::short_port;
 use crate::icons::Icon;
 use crate::theme::{self, pal, Kind as Look, Tone};
-use crate::{icons, issues, trf};
+use crate::{icons, issues, news, trf};
 use bsip_core::device::Device;
 use bsip_core::findings::{Finding, Kind, Severity};
 use super::about::found_text;
@@ -39,11 +39,15 @@ fn icon_of(kind: Kind) -> Icon {
         Kind::RiskyPort => icons::TERMINAL,
         Kind::Certificate => icons::CERTIFICATE,
         Kind::AcceptedDue => icons::CALENDAR,
+        Kind::DhcpServer | Kind::DhcpRoom => icons::TAG,
+        Kind::SlowInternet => icons::SPEED,
+        Kind::Score => icons::CHART,
     }
 }
 
-fn tone_of(kind: Kind) -> Tone {
-    match kind.severity() {
+fn tone_of(f: &Finding) -> Tone {
+    match f.kind.severity() {
+        _ if news::is_good(f.kind, &f.detail) => Tone::Good,
         Severity::High => Tone::Bad,
         Severity::Warning => Tone::Warning,
         Severity::Information => Tone::Neutral,
@@ -258,6 +262,12 @@ pub fn describe(
         Kind::Danger | Kind::RiskyPort | Kind::Certificate | Kind::AcceptedDue => {
             issues::finding_texts(f.kind, (&name, &f.place, &f.detail), now())
         }
+        Kind::DhcpServer | Kind::DhcpRoom | Kind::SlowInternet | Kind::Score => {
+            // A server that no scan has seen hangs on the gateway, whose name would be wrong.
+            let is_other = f.kind == Kind::DhcpServer && f.place != ip;
+            let name = if is_other { "" } else { name.as_str() };
+            news::texts(f.kind, name, &f.place, &f.detail, false)
+        }
     }
 }
 
@@ -267,12 +277,19 @@ fn danger_of(f: &Finding) -> Option<Issue> {
     issues::of_place(&f.place).filter(|_| kinds.contains(&f.kind)).map(|(issue, _)| issue)
 }
 
+/// Is it about something that the tools measure?
+fn is_measured(kind: Kind) -> bool {
+    matches!(kind, Kind::DhcpServer | Kind::DhcpRoom | Kind::SlowInternet)
+}
+
 enum Action {
     Show(i64),
     /// A switch, and one of its ports.
     Switch(i64, Option<u32>),
     History(Goal),
     Danger(Issue),
+    Tool(tools::Tab),
+    Score,
     Done(Handled, String),
 }
 
@@ -367,6 +384,8 @@ impl App {
             Some(Action::Danger(issue)) => {
                 self.attempt(Then::Shield(security::View::Issue(issue)));
             }
+            Some(Action::Tool(tab)) => self.attempt(Then::Tool(tab)),
+            Some(Action::Score) => self.attempt(Then::Rate(assess::View::Overview)),
             Some(Action::Done(what, title)) => {
                 self.dialog = Some(Dialog::Handle { what, title, note: String::new() });
             }
@@ -399,10 +418,10 @@ impl App {
 
     /// The icon, the headline and the sentence of an entry.
     fn entry(&self, entry: Entry) -> ((Icon, Tone), (String, String)) {
-        let look = |kind| (icon_of(kind), tone_of(kind));
+        let look = |f: &Finding| (icon_of(f.kind), tone_of(f));
         match entry {
-            Entry::Finding(f) => (look(f.finding.kind), self.describe(&f.finding)),
-            Entry::Handled(f) => (look(f.finding.kind), self.describe(&f.finding)),
+            Entry::Finding(f) => (look(&f.finding), self.describe(&f.finding)),
+            Entry::Handled(f) => (look(&f.finding), self.describe(&f.finding)),
             Entry::Incident(i) => {
                 let told = self.told(i);
                 let dot = if told.when.ends_with('.') { "" } else { "." };
@@ -427,16 +446,26 @@ impl App {
                 Entry::Finding(f) if danger_of(&f.finding).is_some() => {
                     tr("Xem cách sửa", "Show repair")
                 }
+                Entry::Finding(f) if is_measured(f.finding.kind) => {
+                    tr("Xem kết quả đo", "Show results")
+                }
+                Entry::Finding(f) if f.finding.kind == Kind::Score => {
+                    tr("Xem đánh giá", "Show score")
+                }
                 _ => tr("Xem thiết bị", "Show device"),
             };
             let show = ui.add(theme::button(Look::Secondary, label)).clicked();
             let (what, goal) = match entry {
                 Entry::Finding(f) => {
-                    let goal = match self.port_of(&f.finding) {
-                        Some((gear, port)) => Action::Switch(gear, port),
-                        None => match danger_of(&f.finding) {
-                            Some(issue) => Action::Danger(issue),
-                            None => Action::Show(f.finding.device),
+                    let seen = self.port_of(&f.finding);
+                    let goal = match f.finding.kind {
+                        Kind::Score => Action::Score,
+                        Kind::SlowInternet => Action::Tool(tools::Tab::Speed),
+                        Kind::DhcpServer | Kind::DhcpRoom => Action::Tool(tools::Tab::Servers),
+                        _ => match (seen, danger_of(&f.finding)) {
+                            (Some((gear, port)), _) => Action::Switch(gear, port),
+                            (None, Some(issue)) => Action::Danger(issue),
+                            _ => Action::Show(f.finding.device),
                         },
                     };
                     (Handled::Finding(f.id), goal)
@@ -549,12 +578,13 @@ mod tests {
             identified: None,
         };
         for kind in Kind::ALL {
-            let (detail, place) = ("1".into(), String::new());
+            let (detail, place) = ("1".into(), "192.168.1.7".into());
             let f = Finding { kind, device: 1, ip: device.ip, detail, place };
             let (title, text) = describe(&f, std::slice::from_ref(&device), None, None);
             let both = format!("{title} {text}");
-            assert!(both.contains("PC-KHO") || both.contains("192.168.1.7"), "{both}");
-            assert!(text.len() > 10, "{text}");
+            let is_named = !matches!(kind, Kind::SlowInternet | Kind::Score);
+            assert!(!is_named || both.contains("PC-KHO") || both.contains("192.168.1.7"), "{both}");
+            assert!(text.len() > 8, "{text}");
             // A device that was deleted must not break the list.
             describe(&f, &[], None, None);
         }

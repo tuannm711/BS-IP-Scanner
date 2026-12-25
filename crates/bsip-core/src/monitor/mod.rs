@@ -37,8 +37,9 @@ pub struct Monitor {
     pub safety: bool,
     pub safety_day: u8,
     pub safety_at: u16,
-    /// Look once an hour whether somebody hands out addresses who does not belong here.
+    /// Look after so many minutes whether somebody hands out addresses who does not belong here.
     pub dhcp: bool,
+    pub dhcp_every: u32,
     /// Assess the site once a month on a day of the month, with what is known.
     pub assess: bool,
     pub assess_day: u8,
@@ -66,6 +67,7 @@ impl Default for Monitor {
             safety_day: 0,
             safety_at: 12 * 60,
             dhcp: true,
+            dhcp_every: 60,
             assess: true,
             assess_day: 25,
             speed: false,
@@ -84,6 +86,7 @@ impl Monitor {
         self.gear_every = self.gear_every.clamp(5, 1_440);
         self.safety_day %= 7;
         self.safety_at %= schedule::DAY_MINUTES;
+        self.dhcp_every = self.dhcp_every.clamp(10, 1_440);
         // Every month has 28 days.
         self.assess_day = self.assess_day.clamp(1, 28);
         self.speed_day %= 7;

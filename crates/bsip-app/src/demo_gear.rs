@@ -122,7 +122,7 @@ fn crews(yesterday: bool) -> [Crew; 3] {
     one.extend(known.map(|(port, n)| (port, mac(n), 1)));
     one.extend(crew(&CAMERAS, 30));
     one.extend(crew(&GUESTS[..3], 40));
-    let mut two: Crew = vec![(12, mac(63), 1)];
+    let mut two: Crew = vec![(12, mac(63), 1), (20, mac(88), 1)];
     two.extend(crew(&GUESTS[3..], 40));
     let mut rest = ordinary().into_iter();
     one.extend(rest.by_ref().take(3).zip([12, 18, 19]).map(|(n, port)| (port, mac(n), 1)));

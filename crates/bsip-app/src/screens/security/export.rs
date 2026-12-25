@@ -438,7 +438,7 @@ pub fn everything(infra: &Infra, shield: &Shield, names: bool) -> String {
     let sheet = paper(&source, parts, &|_, _| 0.0);
     let text = |piece: &Piece| match piece {
         Piece::Text { text, .. } => text.to_string(),
-        Piece::Line { .. } => String::new(),
+        Piece::Line { .. } | Piece::Area { .. } => String::new(),
     };
     let mut out: Vec<String> = sheet.pages.iter().flatten().map(text).collect();
     for table in tables(&source, parts) {

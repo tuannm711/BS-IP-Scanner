@@ -3,6 +3,7 @@
 use crate::i18n::local_seconds;
 use crate::run::identities;
 use crate::service::control::Status;
+use crate::service::watch;
 use bsip_core::device::State;
 use bsip_core::identify::Kind;
 use bsip_core::monitor::incident::{self, incidents, others, Incident, Others, Outage};
@@ -156,7 +157,15 @@ impl Setup {
         let on = before.on;
         let when = |m: &Monitor| (m.safety, m.safety_day, m.safety_at);
         if when(&before) != when(&self.monitor) {
-            store.set_setting(&crate::service::watch::since(site), &now.to_string())?;
+            store.set_setting(&watch::since(site), &now.to_string())?;
+        }
+        let new = &self.monitor;
+        if (before.assess, before.assess_day) != (new.assess, new.assess_day) {
+            store.set_setting(&watch::assess_since(site), &now.to_string())?;
+        }
+        let when = |m: &Monitor| (m.speed, m.speed_day, m.speed_at);
+        if when(&before) != when(new) {
+            store.set_setting(&watch::speed_since(site), &now.to_string())?;
         }
         store.save_monitor(site, &Monitor { on, ..self.monitor.clone() })?;
         let old = store.schedules(site)?;

@@ -61,15 +61,60 @@ impl App {
             }
             "tools" => {
                 self.go(Screen::Tools);
+                self.tools_ui.tab = crate::screens::tools::Tab::Ping;
                 value.split('+').for_each(|ip| self.add_ping(ip));
             }
             "place" => {
                 self.go(Screen::Tools);
-                self.tools_ui.finds = true;
+                self.tools_ui.tab = crate::screens::tools::Tab::Place;
                 self.tools_ui.search.ask(value);
             }
             "trace" => self.start_trace(value),
             "minute" => crate::demo::fill_minute(&mut self.tools_ui.targets),
+            "way" => {
+                self.show_tool(crate::screens::tools::Tab::Way);
+                self.tools_ui.way = Some(crate::demo_rate::way());
+            }
+            "servers" => self.show_tool(crate::screens::tools::Tab::Servers),
+            "speed" => self.show_tool(crate::screens::tools::Tab::Speed),
+            "assess" => {
+                use crate::screens::assess::View;
+                let check = bsip_core::assess::Check::from_code(value);
+                self.attempt(crate::app::Then::Rate(match value {
+                    "checks" => View::Checks,
+                    "history" => View::History,
+                    "" => View::Overview,
+                    _ => View::Tasks,
+                }));
+                self.assess_ui.task = check;
+            }
+            "wish" => self.ask_assessment(),
+            "assessing" => self.begin_assessing(&crate::screens::assess::asks::Wish {
+                allowed: true,
+                security: true,
+                servers: true,
+                ..Default::default()
+            }),
+            "scale" => self.dialog = Some(Dialog::Points),
+            "leave" => {
+                let check = bsip_core::assess::Check::Watched;
+                self.dialog = Some(Dialog::LeaveOut { check, reason: String::new() });
+            }
+            "reportscore" => self.dialog = Some(Dialog::ExportAssessment(Default::default())),
+            "partner" => self.dialog = Some(Dialog::Partner(Default::default())),
+            "waiting" => self.wait_for_partner(),
+            "internet" => {
+                self.dialog = Some(Dialog::Internet { remember: true, then: None });
+            }
+            "allow" => {
+                let server = std::net::Ipv4Addr::new(192, 168, 1, 88);
+                self.dialog = Some(Dialog::AllowServer { server, note: String::new() });
+            }
+            "range" => {
+                let text = "192.168.1.100-192.168.1.140".into();
+                self.dialog = Some(Dialog::AddressRange { text });
+            }
+            "firewall" => self.dialog = Some(Dialog::Firewall),
             "sites" => self.go(Screen::Sites),
             "monitor" => self.go(Screen::Monitor),
             "infra" => {
