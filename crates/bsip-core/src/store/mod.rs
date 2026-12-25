@@ -7,6 +7,7 @@ mod devices;
 mod infra;
 mod monitor;
 mod scans;
+mod security;
 mod sites;
 mod vault;
 
@@ -17,6 +18,7 @@ pub use monitor::{
     Beat, Latest, Notice, Sample, Service, State, Way, FOREVER, KEEP_MINUTES,
 };
 pub use scans::{Hosts, Scan, ScanLine, Sighting, Status, Summary};
+pub use security::{Accepted, Checked, Safety, Span, Told};
 pub use sites::SiteNumbers;
 pub use vault::Files;
 
@@ -36,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema4.sql"),
     include_str!("schema5.sql"),
     include_str!("schema6.sql"),
+    include_str!("schema7.sql"),
 ];
 
 /// SQLite 3.24, the oldest with everything our SQL uses.
@@ -113,6 +116,7 @@ impl Store {
         let mut store = Self { db: open_with(path, MIGRATIONS)?, owner };
         if owner != Owner::Tray {
             store.finish_interrupted()?;
+            store.stop_safeties()?;
         }
         Ok(store)
     }

@@ -37,10 +37,18 @@ pub enum Kind {
     /// The VLANs of a line between switches are others than before.
     PortVlans,
     Firmware,
+    /// A device can be attacked in a way that is really being used, or lets everybody in.
+    Danger,
+    /// A port for remote control or files is open that was not before.
+    RiskyPort,
+    /// The certificate of a service ends soon.
+    Certificate,
+    /// The day has come to which the user accepted a danger.
+    AcceptedDue,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 16] = [
         Kind::NotAllowed,
         Kind::GatewayChanged,
         Kind::NewDevice,
@@ -53,6 +61,10 @@ impl Kind {
         Kind::LineDown,
         Kind::PortVlans,
         Kind::Firmware,
+        Kind::Danger,
+        Kind::RiskyPort,
+        Kind::Certificate,
+        Kind::AcceptedDue,
     ];
 
     /// The name in the database. Never change one.
@@ -70,16 +82,21 @@ impl Kind {
             Kind::LineDown => "line_down",
             Kind::PortVlans => "port_vlans",
             Kind::Firmware => "firmware",
+            Kind::Danger => "danger",
+            Kind::RiskyPort => "risky_port",
+            Kind::Certificate => "certificate",
+            Kind::AcceptedDue => "accepted_due",
         }
     }
 
     pub fn severity(self) -> Severity {
         match self {
             Kind::NotAllowed | Kind::GatewayChanged => Severity::High,
-            Kind::HiddenSwitch | Kind::LineDown => Severity::High,
+            Kind::HiddenSwitch | Kind::LineDown | Kind::Danger => Severity::High,
+            Kind::RiskyPort | Kind::Certificate => Severity::Warning,
             Kind::NewDevice | Kind::WrongVlan | Kind::FixedIpTaken => Severity::Warning,
             Kind::Moved | Kind::PortErrors | Kind::PortVlans => Severity::Warning,
-            Kind::MacChanged | Kind::Firmware => Severity::Information,
+            Kind::MacChanged | Kind::Firmware | Kind::AcceptedDue => Severity::Information,
         }
     }
 }
@@ -111,9 +128,11 @@ pub struct Finding {
     pub ip: Ipv4Addr,
     /// The earlier MAC address, or the number of the wrong VLAN. For the findings of switches: the
     /// port before (moved), the number (errors, devices), the other end (line), the VLANs taken
-    /// away and added, with a tab between, or the version before.
+    /// away and added, with a tab between, or the version before. For dangers: the number of the
+    /// weakness, or the end of the certificate in seconds since 1970.
     pub detail: String,
-    /// The port, for the findings of switches.
+    /// The port, for the findings of switches. For dangers: the code of the issue, a colon, and
+    /// the number of the port.
     pub place: String,
 }
 

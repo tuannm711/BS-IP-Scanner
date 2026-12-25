@@ -18,6 +18,7 @@ pub mod oui;
 pub mod probe;
 pub mod profile;
 pub mod scan;
+pub mod security;
 pub mod site;
 #[cfg(windows)]
 pub mod snmp;

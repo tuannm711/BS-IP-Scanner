@@ -22,13 +22,13 @@ const NEXT_ANSWER: Duration = Duration::from_millis(200);
 const MDNS_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// A connection that ends at a fixed time, also when the device sends one byte after the other.
-struct Timed {
+pub(super) struct Timed {
     stream: TcpStream,
     end: Instant,
 }
 
 impl Timed {
-    fn open(ip: Ipv4Addr, port: u16, timeout: Duration) -> io::Result<Self> {
+    pub(super) fn open(ip: Ipv4Addr, port: u16, timeout: Duration) -> io::Result<Self> {
         if is_silent(port) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -36,6 +36,12 @@ impl Timed {
         let stream = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), timeout)?;
         stream.set_write_timeout(Some(timeout))?;
         Ok(Self { stream, end })
+    }
+
+    /// Ends in this time at the latest.
+    pub(super) fn within(mut self, time: Duration) -> Self {
+        self.end = self.end.min(Instant::now() + time);
+        self
     }
 }
 

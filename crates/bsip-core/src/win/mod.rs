@@ -3,6 +3,7 @@
 mod ask;
 pub mod crypt;
 mod http;
+pub mod inspect;
 mod letters;
 
 pub use http::{download, post_form, WebError};
