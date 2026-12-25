@@ -1,5 +1,7 @@
 //! The engine of BS IP Scanner. No user interface in here.
 
+#[cfg(windows)]
+pub mod assess;
 pub mod device;
 pub mod dhcp;
 pub mod diag;
