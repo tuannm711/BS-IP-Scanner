@@ -104,6 +104,9 @@ byte, installed it and kept its data (`the_published_version_replaces_an_older_o
 0.1.1 was published on 2026-12-26. The same test put it in the place of the published 0.1.0, and it started with the
 old data. Defender found nothing in it.
 
+0.1.2 was published on 2026-12-26. The published 0.1.1 fetched it from GitHub in the same test, made its copy of the
+data, and 0.1.2 started with the old data. Defender found nothing in it.
+
 | Check | How | Added |
 |---|---|---|
 | The first update in the window | 0.1.0 offers, loads and installs 0.1.1 by its buttons; data and settings stay | 2026-12-25 |
