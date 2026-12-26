@@ -2,7 +2,7 @@
 
 Checks that need the owner, a real network or another computer. They should be done
 before a release. The owner decided on 2026-12-25 to publish 0.1.0 with them open, and on 2026-12-26,
-after trying most functions, to publish 0.1.1. The notes of a release name what has no result from real equipment.
+after trying most functions, to publish 0.1.1, and 0.1.2 on the same day. The notes of a release name what has no result from real equipment.
 
 | Check | How | Added |
 |---|---|---|
