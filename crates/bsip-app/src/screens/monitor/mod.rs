@@ -504,9 +504,15 @@ impl App {
             }
             State::Stopped => {
                 let missing = self.service.status == Status::NotInstalled;
-                let title = match missing {
-                    true => tr("Dịch vụ nền không còn trên máy", "The service is gone"),
-                    false => tr("Dịch vụ nền không trả lời", "The service does not answer"),
+                let title = match self.service.status {
+                    Status::NotInstalled => {
+                        tr("Dịch vụ nền không còn trên máy", "The service is gone")
+                    }
+                    // For example after "Exit" in the menu of the icon.
+                    Status::Stopped => tr("Dịch vụ nền đang dừng", "The service is stopped"),
+                    Status::Running => {
+                        tr("Dịch vụ nền không trả lời", "The service does not answer")
+                    }
                 };
                 let text = match service.alive {
                     0 => gone.to_string(),

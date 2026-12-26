@@ -439,7 +439,7 @@ impl Worker {
         let (control, out, tx) = (self.outside.control.clone(), self.out.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let result = match what {
-                Asked::Restart => control.start(),
+                Asked::Restart => switch::start(control.as_ref()),
                 Asked::Update => switch::update(control.as_ref()),
             };
             let _ = tx.send(Cmd::LookAgain);
@@ -1017,7 +1017,7 @@ impl Keeper {
         }
         let result = match control.status() {
             Status::Running => Ok(()),
-            Status::Stopped => control.start(),
+            Status::Stopped => switch::start(control.as_ref()),
             Status::NotInstalled => {
                 let store = data.store.take().expect("it was opened above");
                 let done = switch::turn_on(control.as_ref(), store, &data.path);

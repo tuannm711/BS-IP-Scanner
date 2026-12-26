@@ -97,13 +97,20 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+/// The window of the app, or null when none is open.
+pub fn running_window() -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: the title is a string that ends with 0.
+    unsafe { FindWindowW(std::ptr::null(), wide(NAME).as_ptr()) }
+}
+
 fn show_running_window() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
-    // SAFETY: the title is a string that ends with 0, and the other calls accept any handle.
+    let window = running_window();
+    // SAFETY: the calls accept any handle.
     unsafe {
-        let window = FindWindowW(std::ptr::null(), wide(NAME).as_ptr());
         if !window.is_null() {
             ShowWindow(window, SW_RESTORE);
             SetForegroundWindow(window);

@@ -460,6 +460,15 @@ fn remove() -> io::Result<()> {
     Ok(())
 }
 
+/// Stops the service until Windows or the user starts it. The user has the right to do this.
+pub fn stop() -> io::Result<()> {
+    let access = SERVICE_STOP | SERVICE_QUERY_STATUS;
+    match Handle::manager(SC_MANAGER_CONNECT)?.service(access)? {
+        Some(service) => service.stop(),
+        None => Ok(()),
+    }
+}
+
 /// The work of the helper process. Gives its exit code.
 pub fn help(user: Option<&str>) -> i32 {
     let done = match user {
