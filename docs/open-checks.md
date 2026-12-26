@@ -1,7 +1,8 @@
 # Open checks
 
 Checks that need the owner, a real network or another computer. They should be done
-before a release. The owner decided on 2026-12-25 to publish 0.1.0 with them open; its notes name what was not tried.
+before a release. The owner decided on 2026-12-25 to publish 0.1.0 with them open, and on 2026-12-26,
+after trying most functions, to publish 0.1.1. The notes of a release name what has no result from real equipment.
 
 | Check | How | Added |
 |---|---|---|
@@ -31,9 +32,9 @@ No automatic test installs a service, writes to `ProgramData` or the registry, o
 | Sleep | Let the computer sleep for ten minutes: "Không đo", no outage and no notice | 2026-12-24 |
 | Another network | Take the laptop elsewhere, or use a phone hotspot: the service pauses and measures nothing there | 2026-12-24 |
 | Another Windows account | It cannot open `C:\ProgramData\BS IP Scanner`; the app starts there with its own data | 2026-12-24 |
-| Telegram | The owner enters their own token and receiver and presses "Gửi thử". Then read a real notice: no IP or MAC address in it | 2026-12-24 |
+| Telegram | A group got the test, and a real notice of a new device was sent on 2026-12-26. Still open: read it, no IP or MAC address may be in it | 2026-12-24 |
 | Newer exe | Start a newer exe while the old service runs: the red banner, "Cập nhật dịch vụ", and the history goes on | 2026-12-24 |
-| A week of running | Memory and processor of the service stay low, and the database grows slowly | 2026-12-24 |
+| A week of running | The first night, 8 hours, had no gap, and the scan at 07:00 came. Memory and processor of the service stay low, and the database grows slowly | 2026-12-24 |
 
 ## Switches, VLANs and the map
 
@@ -86,6 +87,6 @@ byte, installed it and kept its data (`the_published_version_replaces_an_older_o
 
 | Check | How | Added |
 |---|---|---|
-| The first update in the window | When 0.1.1 is there: 0.1.0 offers, loads and installs it by its buttons; data and settings stay | 2026-12-25 |
-| With monitoring | The same with the service on: Windows asks once, the history goes on | 2026-12-25 |
+| The first update in the window | 0.1.0 offers, loads and installs 0.1.1 by its buttons; data and settings stay | 2026-12-25 |
+| With monitoring | The same with the service on, then "Cập nhật dịch vụ": Windows asks once, the history goes on | 2026-12-25 |
 | SmartScreen | Load the exe with a browser on another computer and start it; note what Windows says | 2026-12-25 |

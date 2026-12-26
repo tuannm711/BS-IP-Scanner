@@ -37,6 +37,12 @@ mdns.model | RackMac* | | ! | | | | | RackMac
 mdns.model | MacSamba | | ! | | | | | MacSamba
 mdns.model | TimeCapsule* | | ! | | | | | TimeCapsule6,106
 
+// Programs that manage devices of a maker. They run on any computer or NAS.
+web.title | *UniFi Network* | | ! | | | | | UniFi Network
+web.title | *UniFi Controller* | | ! | | | | | UniFi Controller
+web.title | *Omada*Controller* | | ! | | | | | Omada Controller ~ Omada SDN Controller
+web.title | *Cisco Business Dashboard* | | ! | | | | | Cisco Business Dashboard
+
 // ---- What the device calls itself in a field made for it ----
 upnp.type | *InternetGatewayDevice* | | router | | | | | urn:schemas-upnp-org:device:InternetGatewayDevice:1
 upnp.type | *WLANAccessPointDevice* | | ap | | | | | urn:schemas-upnp-org:device:WLANAccessPointDevice:1
@@ -108,7 +114,9 @@ upnp.model name | <UDM*> | | router | Ubiquiti | $1 | | | UDM-Pro => UDM-Pro
 web.title | *airOS* | | ap | Ubiquiti | | airOS | | airOS
 web.title | *EdgeSwitch* | | switch | Ubiquiti | EdgeSwitch | | | EdgeSwitch => EdgeSwitch
 web.title | *EdgeOS* | | router | Ubiquiti | | EdgeOS | | EdgeOS
-web.title | *UniFi* | | | Ubiquiti | | | | UniFi OS ~ UniFi Network
+web.title | *UniFi* | | | Ubiquiti | | | | UniFi OS
+web.title | *<UISP Router**>* | | router | Ubiquiti | $1 | | | UISP Router => UISP Router
+web.title | *<UISP Switch**>* | | switch | Ubiquiti | $1 | | | UISP Switch => UISP Switch
 web.title web.realm name | *<TL-WA#*>* | | ap | TP-Link | $1 | | | TL-WA1201 => TL-WA1201
 web.title web.realm name | *<TL-WR#*>* | | router | TP-Link | $1 | | | TP-LINK Wireless N Router TL-WR841N => TL-WR841N
 web.title web.realm name | *<TL-S#*>* | | switch | TP-Link | $1 | | | TL-S5428E => TL-S5428E
@@ -118,7 +126,7 @@ web.title web.realm name | *<TL-R#*>* | | router | TP-Link | $1 | | | TL-R600VPN
 web.title name | *<Archer *>* | | router | TP-Link | $1 | | | Archer AX55 => Archer AX55 ~ TP-Link Archer 7 => Archer 7
 web.title name | *<EAP#*>* | | ap | TP-Link | $1 | | | EAP245 => EAP245
 web.title | *TP-LINK* | | | TP-Link | | | | TP-LINK
-web.title | *Omada* | | | TP-Link | | | | Omada Controller
+web.title | *Omada* | | | TP-Link | | | | Omada
 web.title web.realm name | *<CBS###*>* | | switch | Cisco | $1 | | | CBS350-24P => CBS350-24P
 web.title web.realm name | *<SG###*>* | | switch | Cisco | $1 | | | SG350-28 28-Port Gigabit Managed Switch => SG350-28
 web.title web.realm name | *<SF###*>* | | switch | Cisco | $1 | | | SF300-24 => SF300-24
@@ -128,7 +136,7 @@ web.title | *Cisco*Wireless Controller* | | ap | Cisco | | | guess | Cisco Wirel
 web.realm | level*15* | | switch | Cisco | | Cisco IOS | guess | level_15_access
 web.server | cisco-IOS* | | switch | Cisco | | Cisco IOS | guess | cisco-IOS
 ssh | SSH-*-Cisco-* | | switch | Cisco | | Cisco IOS | guess | SSH-2.0-Cisco-1.25
-web.title | *Cisco* | | | Cisco | | | | Cisco Business Dashboard
+web.title | *Cisco* | | | Cisco | | | | Cisco Systems
 web.title | *Aruba*Instant On* | | | HPE Aruba | | | | Aruba Instant On
 web.title | *Aruba*Instant* | | ap | HPE Aruba | | | | Aruba Instant
 web.title | *Aruba*<####*>*Switch* | | switch | HPE Aruba | $1 | | | Aruba 2530-24G Switch => 2530-24G
@@ -145,6 +153,7 @@ web.title name | *<RG-E*>* | | router | Ruijie | $1 | | | RG-EG105G-V2 => RG-EG1
 web.title | *Ruijie* | | | Ruijie | | | | Ruijie Networks
 web.title | *Reyee* | | | Ruijie | | | | Reyee
 web.title | *OpenWrt* | | router | | | OpenWrt | | OpenWrt - LuCI
+web.goto | /cgi-bin/luci* | | router | | | OpenWrt | | /cgi-bin/luci/
 web.title | *LuCI* | | router | | | OpenWrt | | LuCI - Lua Configuration Interface
 web.title web.realm | *<RT-A*>* | | router | ASUS | $1 | | | ASUS Wireless Router RT-AX58U => RT-AX58U
 web.realm | NETGEAR <*> | | router | NETGEAR | $1 | | | NETGEAR R7000 => R7000
@@ -234,7 +243,7 @@ web.title web.realm | *<GXP#*>* | | ipphone | Grandstream | $1 | | | Grandstream
 web.title | *Grandstream* | | ipphone | Grandstream | | | | Grandstream Device Configuration
 web.title | *Fanvil* | | ipphone | Fanvil | | | | Fanvil X3S
 web.title | *Polycom* | | ipphone | Polycom | | | | Polycom - SoundPoint IP Configuration Utility
-web.title | *3CX* | | server | | | | | 3CX Management Console
+web.title | *3CX* | | server | | | | guess | 3CX Management Console
 
 // ---- Servers and computers ----
 web.title | *ESXi* | | server | VMware | | VMware ESXi | | VMware ESXi ~ Log in - VMware ESXi
@@ -243,7 +252,7 @@ web.title | *vCenter* | | server | VMware | | | | VMware vCenter Server
 web.title | *Proxmox* | | server | | | Proxmox VE | | pve - Proxmox Virtual Environment
 web.title | *iDRAC* | | server | Dell | iDRAC | | | iDRAC9 - Login => iDRAC ~ Login - iDRAC => iDRAC
 web.title | *iLO* | | server | HPE | iLO | | | HPE iLO 5 => iLO
-web.title | *Home Assistant* | | server | | | | | Home Assistant
+web.title | *Home Assistant* | | server | | | | guess | Home Assistant
 web.title | *IIS Windows Server* | | server | | | Windows Server | | IIS Windows Server
 web.title | *IIS Windows* | | computer | | | Windows | | IIS Windows
 web.server | Microsoft-IIS* | | server | | | Windows | guess | Microsoft-IIS/10.0
@@ -285,6 +294,7 @@ mac | 00:15:5D:* | | vm | Microsoft | | | | 00:15:5D:01:02:03
 mac | 52:54:00:* | | vm | QEMU | | | | 52:54:00:12:34:56
 mac.vendor | VMware* | | vm | VMware | | | | VMware, Inc.
 mac.vendor | PCS Systemtechnik* | | vm | VirtualBox | | | | PCS Systemtechnik GmbH
+mac.vendor | Proxmox* | | vm | Proxmox | | | | Proxmox Server Solutions GmbH
 mac.vendor | Xensource* | | vm | Xen | | | | Xensource, Inc.
 mac.vendor | *Hikvision* | | camera | Hikvision | | | | Hangzhou Hikvision Digital Technology Co.,Ltd.
 mac.vendor | *Dahua* | | camera | Dahua | | | | Zhejiang Dahua Technology Co., Ltd.
@@ -380,6 +390,7 @@ vendor | LG *| LG
 vendor | Sony* | Sony
 vendor | Microsoft* | Microsoft
 vendor | VMware* | VMware
+vendor | Proxmox* | Proxmox
 vendor | Espressif* | Espressif
 vendor | Tuya* | Tuya
 vendor | Huawei* | Huawei
@@ -394,6 +405,7 @@ vendor | MERCUSYS* | Mercusys
 vendor | ASUS* | ASUS
 vendor | Dell* | Dell
 vendor | Lenovo* | Lenovo
+vendor | LCFC* | Lenovo
 vendor | GIGA-BYTE* | Gigabyte
 vendor | Micro-Star* | MSI
 vendor | ASRock* | ASRock

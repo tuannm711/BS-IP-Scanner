@@ -69,6 +69,12 @@ pub enum SendError {
 /// Sends messages to Telegram.
 pub trait Post: Send + Sync {
     fn send(&self, token: &str, to: &str, text: &str) -> Result<(), SendError>;
+
+    /// The number of the person `@name`, when they wrote to the bot lately. A bot can send to the
+    /// `@name` of a channel, but never to that of a person.
+    fn find(&self, _token: &str, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// What the service needs from outside.

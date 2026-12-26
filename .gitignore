@@ -5,3 +5,6 @@
 Thumbs.db
 .claude/
 /dist/
+# Keys that the app hands to its user.
+*khoa-khoi-phuc*
+*recovery-key*

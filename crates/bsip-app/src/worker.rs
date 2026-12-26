@@ -262,7 +262,8 @@ pub enum Msg {
     /// The token of the bot as it may be saved.
     Sealed(Option<String>),
     /// A message was sent with the bot, or why not.
-    Tested(Result<(), SendError>),
+    /// With the receiver to save: a number when the user typed the name of a person.
+    Tested(Result<String, SendError>),
     /// The icon in the corner or a notice wants this screen.
     Go(String),
     /// About a newer version of the app.
@@ -555,7 +556,15 @@ impl Worker {
                 false => Some(token),
             };
             let answer = match token {
-                Some(token) => post.send(&token, &to, &text),
+                Some(token) => match post.send(&token, &to, &text) {
+                    Err(SendError::Refused(why)) if to.starts_with('@') => {
+                        match post.find(&token, &to) {
+                            Some(id) => post.send(&token, &id, &text).map(|()| id),
+                            None => Err(SendError::Refused(why)),
+                        }
+                    }
+                    sent => sent.map(|()| to),
+                },
                 None => Err(SendError::Refused(
                     tr("Không đọc được mã đã lưu.", "The saved token cannot be read.").into(),
                 )),
@@ -1643,8 +1652,15 @@ mod tests {
     struct NoPost;
 
     impl Post for NoPost {
-        fn send(&self, token: &str, _: &str, _: &str) -> Result<(), SendError> {
-            if token == "good" { Ok(()) } else { Err(SendError::NotReached) }
+        fn send(&self, token: &str, to: &str, _: &str) -> Result<(), SendError> {
+            match (token, to) {
+                ("good", "@lan" | "@nobody") => Err(SendError::Refused("chat not found".into())),
+                ("good", _) => Ok(()),
+                _ => Err(SendError::NotReached),
+            }
+        }
+        fn find(&self, _: &str, name: &str) -> Option<String> {
+            (name == "@lan").then(|| "42".into())
         }
     }
 
@@ -2009,13 +2025,17 @@ mod tests {
     #[test]
     fn telegram_is_tested_with_the_typed_token() {
         let t = Test::new("telegram", false);
-        let answer = |token: &str| {
+        let answer = |token: &str, to: &str| {
             let token = Zeroizing::new(token.to_string());
-            t.worker().test_telegram(token, String::new(), "1".into(), "a".into());
+            t.worker().test_telegram(token, String::new(), to.into(), "a".into());
             t.wait(|m| if let Msg::Tested(answer) = m { Some(answer) } else { None })
         };
-        assert_eq!(answer("good"), Ok(()));
-        assert_eq!(answer("bad"), Err(SendError::NotReached));
+        assert_eq!(answer("good", "1"), Ok("1".into()));
+        assert_eq!(answer("bad", "1"), Err(SendError::NotReached));
+        // A channel keeps its name, a person gets their number.
+        assert_eq!(answer("good", "@channel"), Ok("@channel".into()));
+        assert_eq!(answer("good", "@lan"), Ok("42".into()));
+        assert_eq!(answer("good", "@nobody"), Err(SendError::Refused("chat not found".into())));
     }
 
     #[test]
