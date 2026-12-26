@@ -1,7 +1,7 @@
 # Installing and removing the app
 
 Approved by the owner on 2026-12-26 as Figma frames 141 to 152 (section `Cài đặt và gỡ phần mềm`), and built for
-0.2.0.
+0.1.2.
 
 ## 1. What it does
 
@@ -20,7 +20,7 @@ The data stays where it is, in both ways of running. Nothing is ever kept on a U
 | Opened | Then |
 |---|---|
 | Never asked, nothing installed, no data yet | The question (141) |
-| Data from a version before 0.2.0 | No question; the settings offer it (147) |
+| Data from a version before 0.1.2 | No question; the settings offer it (147) |
 | "Chạy trực tiếp" chosen before | No question; the settings offer it (147) |
 | Installed one is older than this file | Offers to update it (144) |
 | Installed one is the same version | Opens the installed one, no question |
