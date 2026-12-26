@@ -65,6 +65,8 @@ pub struct Settings {
     pub update_notes: String,
     /// The version of the app that was here last.
     pub version: String,
+    /// The next start is the first one of the installed app.
+    pub just_installed: bool,
     /// Compare what devices run with the file of known weaknesses.
     pub flaws_compare: bool,
     /// Fetch a newer file once a week.
@@ -110,6 +112,7 @@ impl Default for Settings {
             update_later: false,
             update_notes: String::new(),
             version: String::new(),
+            just_installed: false,
             flaws_compare: true,
             flaws_auto: true,
             flaws_checked: 0,
@@ -155,6 +158,7 @@ impl Settings {
         flag("telegram_types", &mut s.telegram_types);
         flag("update_check", &mut s.update_check);
         flag("update_later", &mut s.update_later);
+        flag("just_installed", &mut s.just_installed);
         flag("flaws_compare", &mut s.flaws_compare);
         flag("flaws_auto", &mut s.flaws_auto);
         let number = |key: &str, min: u32, max: u32, target: &mut u32| {
@@ -218,6 +222,7 @@ impl Settings {
             ("update_known", self.update_known.clone()),
             ("update_skip", self.update_skip.clone()),
             ("update_later", flag(self.update_later)),
+            ("just_installed", flag(self.just_installed)),
             ("update_notes", self.update_notes.clone()),
             ("version", self.version.clone()),
             ("flaws_compare", flag(self.flaws_compare)),
@@ -288,6 +293,7 @@ mod tests {
             update_skip: "0.2.0".into(),
             update_later: true,
             update_notes: "A\nB".into(),
+            just_installed: true,
             version: "0.1.0".into(),
             flaws_compare: false,
             flaws_auto: false,

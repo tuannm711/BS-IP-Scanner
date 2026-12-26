@@ -1,6 +1,6 @@
 //! Questions that must be answered before the app goes on. One is open at a time.
 
-use super::{assess, infra, security, tools, update};
+use super::{assess, infra, security, setup, tools, update};
 use super::monitor::asks;
 use super::scan::{explain, explain_ports};
 use crate::app::{App, Dialog, Handled, Screen, Then, Wanted};
@@ -184,6 +184,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::ExportAssessment(parts) => assess::export::ask(app, ctx, parts),
         Dialog::Update => update::show(app, ctx),
         Dialog::Updated => update::done(app, ctx),
+        Dialog::Install { desktop } => setup::ask(app, ctx, desktop),
+        Dialog::Installed => setup::installed(app, ctx),
+        Dialog::RemoveBusy { stopping } => setup::busy(app, ctx, stopping),
         Dialog::Unsaved { then } => unsaved(app, ctx, *then),
         Dialog::Closing { stopping } => closing(app, ctx, stopping),
     };

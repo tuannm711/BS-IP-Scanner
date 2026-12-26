@@ -13,6 +13,7 @@ pub mod profiles;
 pub mod scan;
 pub mod security;
 pub mod settings;
+pub mod setup;
 pub mod sites;
 pub mod start;
 pub mod tools;

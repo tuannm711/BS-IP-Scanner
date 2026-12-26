@@ -4,6 +4,7 @@
 //! so the few functions that are needed are called by their place in the table of each object.
 //! These places are part of the interface and never change.
 
+use crate::com::{check, Object, Owned};
 use crate::i18n::tr;
 use crate::{icons, logo, png, wide};
 use bsip_core::store::Notice;
@@ -26,7 +27,6 @@ const DOCUMENT: GUID = GUID::from_u128(0xF7F3A506_1E87_42D6_BCFB_B8C809FA5494);
 const MANAGER: GUID = GUID::from_u128(0x50AC103F_D235_4598_BBEF_98FE4D1A3AD4);
 const FACTORY: GUID = GUID::from_u128(0x04124B20_82C6_4229_B109_FD9ED4662B53);
 
-type Object = *mut c_void;
 type Text = *mut c_void;
 
 /// The functions of `combase.dll` that are used.
@@ -68,45 +68,6 @@ fn runtime() -> Option<&'static Runtime> {
         }
     };
     RUNTIME.get_or_init(load).as_ref()
-}
-
-fn check(code: HRESULT) -> Result<(), HRESULT> {
-    if code < 0 {
-        Err(code)
-    } else {
-        Ok(())
-    }
-}
-
-struct Owned(Object);
-
-impl Owned {
-    /// SAFETY: `T` is the type of the function at this place of the table of the object.
-    unsafe fn function<T: Copy>(&self, place: usize) -> T {
-        let table = *self.0.cast::<*const *const c_void>();
-        std::mem::transmute_copy(&*table.add(place))
-    }
-
-    fn as_a(&self, id: &GUID) -> Result<Owned, HRESULT> {
-        let mut out = null_mut();
-        // SAFETY: the first function of every object is `QueryInterface`.
-        unsafe {
-            let query: unsafe extern "system" fn(Object, *const GUID, *mut Object) -> HRESULT =
-                self.function(0);
-            check(query(self.0, id, &mut out))?;
-        }
-        Ok(Owned(out))
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        // SAFETY: the third function of every object is `Release`, and this one is owned.
-        unsafe {
-            let release: unsafe extern "system" fn(Object) -> u32 = self.function(2);
-            release(self.0);
-        }
-    }
 }
 
 struct Name<'a>(Text, &'a Runtime);

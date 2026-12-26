@@ -10,7 +10,7 @@ use std::sync::Mutex;
 pub const MAX_SIZE: u64 = 50 * 1024 * 1024;
 
 /// One folder for each running program, so that tests do not disturb each other.
-fn folder() -> PathBuf {
+pub fn folder() -> PathBuf {
     let name = if cfg!(test) { format!("-test-{}", std::process::id()) } else { String::new() };
     std::env::temp_dir().join(format!("BS IP Scanner{name}"))
 }

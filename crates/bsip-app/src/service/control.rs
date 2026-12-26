@@ -15,6 +15,14 @@ pub trait Control: Send + Sync {
     fn status(&self) -> Status;
     /// The folder that the user and the service share. None where nothing may be installed.
     fn home(&self) -> Option<PathBuf>;
+    /// The same when the data is there and this user can use it.
+    fn shared(&self) -> Option<PathBuf> {
+        self.home().filter(|home| home.join(crate::DATA_FILE).is_file())
+    }
+    /// Another user of this computer turned it on. This one cannot read its data.
+    fn is_foreign(&self) -> bool {
+        false
+    }
     /// Puts the service in, or a newer one in its place, and makes the shared folder. Windows asks
     /// for administrator rights. The service does not run afterwards.
     fn install(&self) -> Result<(), String>;

@@ -12,6 +12,17 @@ use eframe::egui::{vec2, CornerRadius, Frame, Margin, Sense, Ui};
 
 /// One setting: name and explanation at the left, its control at the right.
 pub fn setting(ui: &mut Ui, name: &str, about: &str, add: impl FnOnce(&mut Ui)) {
+    setting_in(ui, name, about, theme::regular(12.5), add);
+}
+
+/// The same with a font of its own below the name.
+pub fn setting_in(
+    ui: &mut Ui,
+    name: &str,
+    about: &str,
+    font: eframe::egui::FontId,
+    add: impl FnOnce(&mut Ui),
+) {
     let p = pal();
     let height = if about.is_empty() { 40.0 } else { 50.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -25,7 +36,7 @@ pub fn setting(ui: &mut Ui, name: &str, about: &str, add: impl FnOnce(&mut Ui)) 
     let at = rect.left_center() - vec2(0.0, shift);
     theme::text(ui.painter(), at, room, name, theme::semi(13.0), p.text);
     let at = rect.left_center() + vec2(0.0, shift);
-    let painted = theme::text(ui.painter(), at, room, about, theme::regular(12.5), p.text2);
+    let painted = theme::text(ui.painter(), at, room, about, font, p.text2);
     // In a small window the end may be cut.
     if painted.width() > room - 14.0 {
         ui.interact(painted, ui.id().with(name), Sense::hover()).on_hover_text(about);
@@ -55,6 +66,7 @@ impl App {
                 self.service_settings(&mut columns[0]);
                 self.settings_right(&mut columns[1]);
                 self.profile_settings(&mut columns[1]);
+                self.setup_settings(&mut columns[1]);
                 self.update_settings(&mut columns[1]);
             });
         });

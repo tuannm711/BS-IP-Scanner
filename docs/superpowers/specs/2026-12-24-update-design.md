@@ -41,7 +41,8 @@ waits until no scan runs. The window cannot be closed during steps 3 to 5. "ƒê·ª
 next start; the files are checked again then.
 
 A window that the icon in the corner has opened runs from `Program Files`, which it cannot write. It says that
-the own exe of the user has to be opened instead.
+the app can be installed in the settings instead. Since 0.2.0 the icon opens the installed exe when there is one, and
+that one can update itself (`2026-12-26-install-design.md`).
 
 With an own data folder (`BSIP_DATA_DIR`) the app never asks by itself. In a small window the card of the sidebar is
 only a button. A repository without a release answers 404, which counts as "nothing newer".

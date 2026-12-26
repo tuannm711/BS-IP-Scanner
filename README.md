@@ -30,9 +30,13 @@ Every site has its own data, and nothing is asked in a network that is not the o
 
 ## Installing
 
-There is nothing to install. Take `BSIPScanner.exe` from the
-[releases](https://github.com/tuannm711/BS-IP-Scanner/releases) and start it on Windows 10 or 11
-(64 bit). It needs no administrator; Windows asks for one only when monitoring is turned on or off.
+Take `BSIPScanner.exe` from the [releases](https://github.com/tuannm711/BS-IP-Scanner/releases) and
+start it on Windows 10 or 11 (64 bit). At the first start it offers to install itself: then it is in the
+Start menu, and Windows lists it among the apps, where it can be removed. It also works without that,
+straight from the file. Neither needs an administrator; Windows asks for one only when monitoring is
+turned on or off.
+
+Removing the app keeps the data, unless you tick that it goes as well.
 
 The exe has no certificate of a paid authority, so SmartScreen may warn at the first start. Compare
 its SHA-256 with the last line of `BSIPScanner.txt` of the same release:

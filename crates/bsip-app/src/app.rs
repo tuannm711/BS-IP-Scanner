@@ -5,8 +5,8 @@ use crate::i18n::{self, now, tr};
 use crate::model::{self, Identities, Row};
 use crate::network::{presence, site_here, Connection};
 use crate::screens::{
-    assess, compare, devices, dialogs, infra, monitor, profiles, scan, security, sites, start,
-    tools, update,
+    assess, compare, devices, dialogs, infra, monitor, profiles, scan, security, setup, sites,
+    start, tools, update,
 };
 use crate::settings::{Settings, Theme};
 use crate::theme::{self, pal, Tile, Tone};
@@ -136,6 +136,12 @@ pub enum Dialog {
     Update,
     /// This is the first start of a new version.
     Updated,
+    /// Shall this exe be installed?
+    Install { desktop: bool },
+    /// This is the first start of the installed app.
+    Installed,
+    /// The app is to be removed while it scans.
+    RemoveBusy { stopping: bool },
     Unsaved { then: Then },
     Closing { stopping: bool },
 }
@@ -173,6 +179,10 @@ pub enum Then {
     Ping(Ipv4Addr),
     /// Put the new version in place and start again.
     Update,
+    /// Install the app and start that one, with a shortcut on the desktop or without.
+    Install(bool),
+    /// Close, and remove the app.
+    Remove,
     Close,
 }
 
@@ -198,6 +208,7 @@ pub struct App {
     /// Windows is being asked to put the service in or to take it out.
     pub switching: bool,
     pub update: update::Update,
+    pub setup: setup::Setup,
     /// None while the networks are being read.
     pub connections: Option<Vec<Connection>>,
     pub screen: Screen,
@@ -298,6 +309,7 @@ impl App {
             monitor_ui: Default::default(),
             switching: false,
             update: Default::default(),
+            setup: Default::default(),
             connections: None,
             screen: Screen::Scan,
             running: None,
@@ -516,6 +528,7 @@ impl App {
                 Msg::Reading(site, news) => self.reading_news(site, news),
                 Msg::Service(service) => self.got_service(*service),
                 Msg::Update(news) => self.update_news(news),
+                Msg::Setup(news) => self.setup_news(news),
                 Msg::Checking(site, news) => self.check_news(site, news),
                 Msg::Searched(site, found) => self.servers_news(site, found),
                 Msg::Speed(site, news) => self.speed_news(site, news),
@@ -685,6 +698,7 @@ impl App {
         self.attempt(match wish {
             "changes" => Then::Go(Screen::Changes),
             "setup" => Then::Watch(monitor::View::Setup),
+            "profiles" => Then::Go(Screen::Profiles),
             _ => Then::Watch(monitor::View::Overview),
         });
     }
@@ -803,6 +817,8 @@ impl App {
                 self.add_ping(&ip.to_string());
             }
             Then::Update => self.install_update(),
+            Then::Install(desktop) => self.install(desktop),
+            Then::Remove => self.uninstall(),
             Then::Close if self.running.is_some() => {
                 self.dialog = Some(Dialog::Closing { stopping: false });
             }
@@ -870,7 +886,7 @@ impl App {
             // Not again while it already waits for the scan to stop, and never between the two
             // files of an update.
             let waits = matches!(self.dialog, Some(Dialog::Closing { stopping: true }));
-            if !waits && !self.update.is_installing() {
+            if !waits && !self.update.is_installing() && !self.setup.is_installing() {
                 self.attempt(Then::Close);
             }
             if !self.close_now {
@@ -1183,6 +1199,7 @@ mod tests {
     use crate::demo::Demo;
     use bsip_core::device::{Details, Device, State};
     use crate::service::switch::tests::Fake;
+    use crate::setup::made_up::Pretend;
     use bsip_core::monitor::Goal;
     use bsip_core::site::Range;
     use bsip_core::store::Store;
@@ -1218,6 +1235,7 @@ mod tests {
             control: Arc::new(Fake::new(folder.join("shared"))),
             post: Arc::new(crate::demo::Nowhere),
             shop: Arc::new(shelf),
+            place: Arc::new(Pretend::with(folder, env!("CARGO_PKG_VERSION")).installed_runs()),
             own: folder.into(),
         }
     }
@@ -2302,6 +2320,89 @@ mod tests {
         assert!(t.app().dialog.is_none());
         t.app().begin_updates();
         assert!(t.app().dialog.is_none());
+    }
+
+    /// The words on the screen, without any that are not English.
+    fn english(t: &mut Test) -> Vec<String> {
+        t.frame();
+        let texts = t.frame();
+        assert!(texts.iter().all(|x| !vietnamese(x)), "{texts:?}");
+        texts
+    }
+
+    #[test]
+    fn a_new_app_offers_once_to_install_itself() {
+        use crate::setup::{self, HERE, UNINSTALL};
+        let mut t = Test::new("setup", false);
+        let open = |t: &mut Test, place: &Arc<Pretend>| {
+            t.app = None;
+            let mut outside = outside(&t.folder, false);
+            outside.place = place.clone();
+            t.app = Some(App::open(&t.ctx, t.folder.clone(), outside).unwrap());
+            t.wait(|a| a.setup.state.is_some());
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|x| x == text);
+        // `Test::new` was the first start, so this one is made to be the first again.
+        let place = Arc::new(Pretend::new(&t.folder.join("windows")));
+        t.app().settings.version.clear();
+        t.frame();
+        open(&mut t, &place);
+        assert!(has(&english(&mut t), "Install BS IP Scanner?"));
+        t.app().dialog = None;
+        open(&mut t, &place);
+        assert!(t.app().dialog.is_none(), "it asks only once");
+        t.app().go(Screen::Settings);
+        assert!(has(&english(&mut t), "Runs without being installed"));
+
+        // What is not saved stops it.
+        t.app().ask_to_install();
+        t.app().edit_site().unwrap().notes = "Second floor".into();
+        t.app().attempt(Then::Install(true));
+        assert!(matches!(t.app().dialog, Some(Dialog::Unsaved { then: Then::Install(true) })));
+        t.app().discard_edits();
+        *place.refuse.lock().unwrap() = "entry";
+        t.app().attempt(Then::Install(true));
+        t.wait(|a| !a.setup.is_installing());
+        assert!(has(&english(&mut t), "It could not be installed"));
+        assert!(setup::next().is_none() && !t.app().close_now);
+        *place.refuse.lock().unwrap() = "";
+        t.app().attempt(Then::Install(true));
+        t.wait(|a| a.close_now);
+        let (exe, argument) = setup::next().unwrap();
+        assert_eq!(argument, Some(HERE));
+        t.frame();
+
+        *place.running.lock().unwrap() = exe.clone();
+        open(&mut t, &place);
+        let texts = english(&mut t);
+        assert!(has(&texts, "The app is installed"), "{texts:?}");
+        assert!(has(&texts, "The shortcut BS IP Scanner on the desktop"));
+        t.app().dialog = None;
+        t.app().go(Screen::Settings);
+        assert!(has(&english(&mut t), "Shortcut on the desktop"));
+        t.app().dialog = Some(Dialog::RemoveBusy { stopping: false });
+        t.frame();
+        assert!(t.app().dialog.is_none(), "nothing runs");
+        t.app().attempt(Then::Remove);
+        assert!(t.app().close_now);
+        assert_eq!(setup::next(), Some((exe, Some(UNINSTALL))));
+    }
+
+    #[test]
+    fn a_scan_is_stopped_before_the_app_goes() {
+        let mut t = Test::new("busy", false);
+        t.wait(|a| a.connections.is_some() && a.setup.state.is_some());
+        t.app().scan_clicked();
+        t.wait(|a| a.running.is_some());
+        t.app().dialog = Some(Dialog::RemoveBusy { stopping: false });
+        let texts = english(&mut t);
+        if t.app().running.is_some() {
+            assert!(texts.iter().any(|x| x.contains("stops the scan at Office")), "{texts:?}");
+            t.app().running.as_ref().unwrap().stop.stop();
+        }
+        t.app().dialog = Some(Dialog::RemoveBusy { stopping: true });
+        t.wait(|a| a.close_now);
+        assert!(crate::setup::next().is_some());
     }
 
     #[test]

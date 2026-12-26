@@ -71,7 +71,13 @@ fn progress(have: u64, size: u64) -> String {
 }
 
 /// The top of a question: a tile, the title, and a line below it that may wrap.
-fn head(ui: &mut Ui, icon: icons::Icon, colors: (Color32, Color32), title: &str, below: &str) {
+pub(in crate::screens) fn head(
+    ui: &mut Ui,
+    icon: icons::Icon,
+    colors: (Color32, Color32),
+    title: &str,
+    below: &str,
+) {
     ui.horizontal_top(|ui| {
         let (tile, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
         theme::icon_tile(ui.painter(), tile, icon, colors);
@@ -85,21 +91,30 @@ fn head(ui: &mut Ui, icon: icons::Icon, colors: (Color32, Color32), title: &str,
 }
 
 fn whats_new<'a>(ui: &mut Ui, notes: impl Iterator<Item = &'a str>) {
-    let mut notes = notes.filter(|n| !n.is_empty()).peekable();
-    if notes.peek().is_none() {
-        return;
+    let look = (icons::CHECK, pal().accent);
+    let notes: Vec<_> = notes.filter(|n| !n.is_empty()).map(|note| (look, note)).collect();
+    if !notes.is_empty() {
+        list(ui, tr("Có gì mới", "What is new"), &notes);
     }
+}
+
+/// A quiet box with a title and lines, each with an icon.
+pub(in crate::screens) fn list(
+    ui: &mut Ui,
+    title: &str,
+    lines: &[((icons::Icon, Color32), &str)],
+) {
     let p = pal();
     let frame = Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(10));
     frame.inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
-        theme::label(ui, tr("Có gì mới", "What is new"), theme::semi(12.5), p.text2);
-        for note in notes {
+        theme::label(ui, title, theme::semi(12.5), p.text2);
+        for ((icon, color), line) in lines {
             ui.horizontal_top(|ui| {
                 let (at, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
-                theme::icon(ui.painter(), icons::CHECK, at.center(), 14.0, p.accent);
-                ui.vertical(|ui| theme::label(ui, note, theme::regular(13.0), p.text));
+                theme::icon(ui.painter(), icon, at.center(), 14.0, *color);
+                ui.vertical(|ui| theme::label(ui, line, theme::regular(13.0), p.text));
             });
         }
     });
@@ -107,13 +122,18 @@ fn whats_new<'a>(ui: &mut Ui, notes: impl Iterator<Item = &'a str>) {
 
 /// What the app does for the safety of the user.
 fn promise(ui: &mut Ui, text: &str) {
+    tip(ui, icons::SHIELD, text);
+}
+
+/// Something to know, in a violet box.
+pub(in crate::screens) fn tip(ui: &mut Ui, icon: icons::Icon, text: &str) {
     let (bg, fg) = (pal().accent_soft, pal().accent_dark);
     let frame = Frame::new().fill(bg).corner_radius(CornerRadius::same(10));
     frame.inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             let (at, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
-            theme::icon(ui.painter(), icons::SHIELD, at.center(), 15.0, fg);
+            theme::icon(ui.painter(), icon, at.center(), 15.0, fg);
             ui.vertical(|ui| theme::label(ui, text, theme::regular(13.0), fg));
         });
     });
@@ -179,6 +199,10 @@ impl App {
         self.settings.version = own.to_string();
         let later = std::mem::take(&mut self.settings.update_later);
         if before.is_some_and(|v| v < own) {
+            // This version may have come as a file, and the notes are those of another one.
+            if Version::read(&self.settings.update_known) != Some(own) {
+                self.settings.update_notes.clear();
+            }
             self.update.renew = true;
             self.dialog = Some(Dialog::Updated);
         } else if later && update::waiting(&self.folder).exists() {
@@ -187,6 +211,7 @@ impl App {
             self.worker.install_update(self.folder.clone());
         }
         self.worker.clean_up(self.folder.clone());
+        self.begin_setup(before.is_none());
     }
 
     /// Asks once a day, and at the start when a newer version was seen before.
@@ -375,7 +400,8 @@ impl App {
             }
             if self.update.reason.is_some() {
                 ui.add_space(8.0);
-                let (title, text) = does_not_start(&self.update.version());
+                let newer = self.update.newer().map(|r| r.version);
+                let (title, text) = does_not_start(newer, Version::own());
                 let colors = (icons::WARNING, Tone::Warning.colors());
                 why = notice(ui, colors, (&title, &text), Some(tr("Xem lý do", "Show why")));
             }
@@ -392,12 +418,17 @@ impl App {
     }
 }
 
-fn does_not_start(version: &str) -> (String, String) {
+/// `version` is None when it is not known any more.
+pub(in crate::screens) fn does_not_start(
+    version: impl Into<Option<Version>>,
+    stays: Version,
+) -> (String, String) {
+    let version = version.into().map(|v| v.to_string()).unwrap_or_default();
     let title = trf!("Bản {} không mở được", "Version {} does not start", version);
     let text = trf!(
         "Vẫn đang dùng {} với dữ liệu như trước khi cập nhật.",
         "You still use {}, and your data is as it was.",
-        Version::own()
+        stays
     );
     (title.replace("  ", " "), text)
 }
@@ -594,10 +625,10 @@ fn failed(app: &mut App, ctx: &egui::Context, fault: &Fault) -> bool {
             match crate::service::install::exe().is_some_and(|e| app.worker.shop().exe() == Some(e))
             {
                 true => tr(
-                    "Cửa sổ này được mở từ biểu tượng ở góc màn hình. Hãy đóng nó, mở tệp \
-                     BSIPScanner.exe của bạn rồi cập nhật từ đó, hoặc tải tay từ trang phát hành.",
-                    "This window was opened from the icon in the corner. Close it, open your own \
-                     BSIPScanner.exe and update there, or load it by hand from the page.",
+                    "Cửa sổ này được mở từ biểu tượng ở góc màn hình. Hãy vào Cài đặt và cài \
+                     phần mềm vào máy này, rồi cập nhật lại.",
+                    "This window was opened from the icon in the corner. Go to the settings and \
+                     install the app on this computer, then update again.",
                 ),
                 false => tr(
                     "Chép phần mềm sang thư mục của bạn rồi thử lại, hoặc tải tay từ trang phát \
@@ -609,7 +640,8 @@ fn failed(app: &mut App, ctx: &egui::Context, fault: &Fault) -> bool {
             page,
         ),
         Fault::DoesNotStart(_) => {
-            let (title, below) = does_not_start(&version);
+            let newer = app.update.newer().map(|r| r.version);
+            let (title, below) = does_not_start(newer, Version::own());
             let text = tr(
                 "Bản mới đã được thử với một bản sao của dữ liệu trước khi thay. Chưa có gì bị \
                  thay đổi.",

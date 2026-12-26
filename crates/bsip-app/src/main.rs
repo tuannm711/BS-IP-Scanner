@@ -7,6 +7,7 @@ mod attach;
 mod book;
 mod checking;
 mod clip;
+mod com;
 #[cfg(debug_assertions)]
 mod demo;
 #[cfg(debug_assertions)]
@@ -32,14 +33,17 @@ mod png;
 mod print;
 mod rating;
 mod reading;
+mod registry;
 mod run;
 mod save;
 mod screens;
 mod searching;
 mod service;
 mod settings;
+mod setup;
 mod sheet;
 mod shield;
+mod shortcut;
 #[cfg(debug_assertions)]
 mod shot;
 mod theme;
@@ -57,6 +61,8 @@ use std::sync::Arc;
 
 pub const NAME: &str = "BS IP Scanner";
 pub const DATA_FILE: &str = "bs-ip-scanner.db";
+/// Held open by the window, so that there is only one.
+pub const LOCK_FILE: &str = "running.lock";
 
 /// The folder of this user. The file that keeps a second window away is always here.
 pub fn own_folder() -> PathBuf {
@@ -72,20 +78,15 @@ fn data_folder() -> PathBuf {
     if std::env::var_os("BSIP_DATA_DIR").is_some() {
         return own;
     }
-    let can_write = |folder: &PathBuf| {
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true).open(folder.join(DATA_FILE)).is_ok()
-    };
-    let shared = service::install::home().filter(|h| service::install::is_ours(h));
-    shared.filter(can_write).unwrap_or(own)
+    service::control::Control::shared(&service::install::Windows).unwrap_or(own)
 }
 
 /// Holds a file that only one program can have open. None when the app already runs.
-fn lock(folder: &std::path::Path) -> Option<std::fs::File> {
+pub fn lock(folder: &std::path::Path) -> Option<std::fs::File> {
     let _ = std::fs::create_dir_all(folder);
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(false).write(true).share_mode(0);
-    match options.open(folder.join("running.lock")) {
+    match options.open(folder.join(LOCK_FILE)) {
         Ok(file) => Some(file),
         Err(e) if e.raw_os_error() == Some(32) => None,
         // The database will tell what is wrong with the folder.
@@ -118,6 +119,30 @@ fn show_running_window() {
     }
 }
 
+/// Asks the window of the app to close, and holds its file then. None when it stays open, because
+/// it asks the user something.
+pub fn close_window(own: &std::path::Path) -> Option<std::fs::File> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    if let Some(lock) = lock(own) {
+        return Some(lock);
+    }
+    // With a data folder that somebody chose, the window that is found may be another one.
+    let window = running_window();
+    if window.is_null() || std::env::var_os("BSIP_DATA_DIR").is_some() {
+        return None;
+    }
+    // SAFETY: a message to a window; it does no harm when that has gone.
+    unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Some(lock) = lock(own) {
+            return Some(lock);
+        }
+    }
+    show_running_window();
+    None
+}
+
 /// A message without our own window, for when that cannot be opened.
 fn message(text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
@@ -138,7 +163,9 @@ fn window_icon() -> egui::IconData {
 
 fn main() -> eframe::Result<()> {
     match Start::from_args(std::env::args().skip(1)) {
-        Start::Window => return window(),
+        Start::Window => return start(true),
+        Start::Here => return start(false),
+        Start::Uninstall => return uninstall(),
         Start::Service => service::host::run(),
         Start::Tray => service::tray::run(),
         Start::Link(link) => service::tray::follow(&link),
@@ -149,12 +176,9 @@ fn main() -> eframe::Result<()> {
     Ok(())
 }
 
-fn window() -> eframe::Result<()> {
-    let Some(lock) = lock(&own_folder()) else {
-        show_running_window();
-        return Ok(());
-    };
-    let folder = data_folder();
+/// Windows, the network and the internet, or their stand-ins in a demonstration.
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+fn outside(folder: &std::path::Path) -> worker::Outside {
     #[allow(unused_mut)]
     let mut network: Arc<dyn network::Network> = Arc::new(network::WindowsNetwork);
     #[allow(unused_mut)]
@@ -167,17 +191,79 @@ fn window() -> eframe::Result<()> {
     let mut post: Arc<dyn service::watch::Post> = Arc::new(service::telegram::Telegram);
     #[allow(unused_mut)]
     let mut shop: Arc<dyn update::Shop> = Arc::new(update::GitHub);
+    #[allow(unused_mut)]
+    let mut place: Arc<dyn setup::Place> = Arc::new(setup::Windows);
     #[cfg(debug_assertions)]
-    if let Some(demo) = demo::from_env(&folder) {
+    if let Some(demo) = demo::from_env(folder) {
         network = Arc::new(demo);
         control = Arc::new(demo::Windows::new(folder.join("shared")));
         post = Arc::new(demo::Nowhere);
-        let shelf = update::made_up::Shelf::new(&folder);
-        let has_old = std::env::var("BSIP_DEMO").is_ok_and(|kind| kind != "new");
-        demo_guard::stock(&shelf, &folder, has_old);
-        shop = Arc::new(shelf);
+        place = demo::place(folder);
+        // A trial of the installation tries the new exe for real.
+        if std::env::var("BSIP_DEMO_SETUP").as_deref() != Ok("trial") {
+            let shelf = update::made_up::Shelf::new(folder);
+            let has_old = std::env::var("BSIP_DEMO").is_ok_and(|kind| kind != "new");
+            demo_guard::stock(&shelf, folder, has_old);
+            shop = Arc::new(shelf);
+        }
     }
-    let outside = worker::Outside { network, control, post, shop, own: own_folder() };
+    worker::Outside { network, control, post, shop, place, own: own_folder() }
+}
+
+/// Opens the app. When it is installed, the installed one comes first: the data belongs to the
+/// newest version, and an older one must not even open it.
+fn start(looks_around: bool) -> eframe::Result<()> {
+    let folder = data_folder();
+    let outside = outside(&folder);
+    let place = outside.place.clone();
+    let meeting = match looks_around {
+        true => setup::meet(place.as_ref()),
+        false => setup::Meeting::Alone,
+    };
+    let result = match meeting {
+        setup::Meeting::Same(exe) if place.start(&exe, Some(setup::HERE)).is_ok() => Ok(()),
+        meeting => match screens::setup::Met::new(meeting, &outside, folder.clone()) {
+            Some(met) => {
+                let title = ("Mở BS IP Scanner", "Open BS IP Scanner");
+                screens::setup::open(title, &folder, met)
+            }
+            None => window(folder, outside),
+        },
+    };
+    if let Err(e) = &result {
+        message(&e.to_string());
+    }
+    if update::RESTART.load(std::sync::atomic::Ordering::Relaxed) {
+        update::start_again();
+    } else if let Some((exe, argument)) = setup::next() {
+        if let Err(e) = place.start(&exe, argument) {
+            message(&e.to_string());
+        }
+    }
+    result
+}
+
+fn uninstall() -> eframe::Result<()> {
+    let folder = data_folder();
+    let worker::Outside { place, control, own, .. } = outside(&folder);
+    let title = ("Gỡ BS IP Scanner", "Remove BS IP Scanner");
+    let gone = screens::setup::Gone::new(setup::Remover { place: place.clone(), control, own });
+    let result = screens::setup::open(title, &folder, gone);
+    if let Err(e) = &result {
+        message(&e.to_string());
+    }
+    if let Some((exe, argument)) = setup::next() {
+        let _ = place.start(&exe, argument);
+    }
+    result
+}
+
+/// The window of the app, until it is closed.
+fn window(folder: PathBuf, outside: worker::Outside) -> eframe::Result<()> {
+    let Some(_lock) = lock(&outside.own) else {
+        show_running_window();
+        return Ok(());
+    };
     let viewport = egui::ViewportBuilder::default()
         .with_title(NAME)
         .with_decorations(false)
@@ -185,7 +271,7 @@ fn window() -> eframe::Result<()> {
         .with_min_inner_size([1100.0, 680.0])
         .with_icon(window_icon());
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
-    let result = eframe::run_native(
+    eframe::run_native(
         NAME,
         options,
         Box::new(|cc| {
@@ -194,14 +280,5 @@ fn window() -> eframe::Result<()> {
                 Err(text) => Box::new(screens::dialogs::Broken::new(text, folder)),
             })
         }),
-    );
-    if let Err(e) = &result {
-        message(&e.to_string());
-    }
-    // The next one needs the file that only one program can have.
-    drop(lock);
-    if update::RESTART.load(std::sync::atomic::Ordering::Relaxed) {
-        update::start_again();
-    }
-    result
+    )
 }

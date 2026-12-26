@@ -19,7 +19,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub const REPOSITORY: &str = "tuannm711/BS-IP-Scanner";
-const EXE: &str = "BSIPScanner.exe";
+pub const EXE: &str = "BSIPScanner.exe";
 const ABOUT: &str = "BSIPScanner.txt";
 const SIGNATURE: &str = "BSIPScanner.sig";
 const TEXT_LIMIT: u64 = 256 * 1024;
@@ -36,6 +36,10 @@ pub static RESTART: AtomicBool = AtomicBool::new(false);
 pub struct Version([u32; 3]);
 
 impl Version {
+    pub fn new(parts: [u32; 3]) -> Self {
+        Self(parts)
+    }
+
     pub fn own() -> Self {
         Self::read(env!("CARGO_PKG_VERSION")).expect("the version of the app is one")
     }
@@ -386,10 +390,21 @@ fn install_from(shop: &dyn Shop, folder: &Path, place: &Path) -> Result<(), Faul
         return Err(Fault::Untrusted);
     }
     let exe = shop.exe().ok_or(Fault::ReadOnly)?;
-    // What is checked above is what is written here, whatever happens to the first file.
+    // What is checked above is what is written there, whatever happens to the first file.
+    put_over(shop, folder, &exe, &bytes, (Version::own(), named.version))
+}
+
+/// Puts a newer exe in the place of `exe`, once it could open a copy of the data.
+pub fn put_over(
+    shop: &dyn Shop,
+    folder: &Path,
+    exe: &Path,
+    bytes: &[u8],
+    versions: (Version, Version),
+) -> Result<(), Fault> {
     let new = exe.with_extension("new");
-    std::fs::write(&new, &bytes).map_err(|_| Fault::ReadOnly)?;
-    let done = try_and_change(shop, folder, &exe, &new, named.version);
+    std::fs::write(&new, bytes).map_err(|_| Fault::ReadOnly)?;
+    let done = try_and_change(shop, folder, exe, &new, versions);
     if done.is_err() {
         let _ = std::fs::remove_file(&new);
     }
@@ -401,21 +416,11 @@ fn try_and_change(
     folder: &Path,
     exe: &Path,
     new: &Path,
-    version: Version,
+    versions: (Version, Version),
 ) -> Result<(), Fault> {
-    let backups = backups(folder);
-    std::fs::create_dir_all(&backups)?;
-    let copy = backups.join(format!("bs-ip-scanner-{}-{}.db", Version::own(), now()));
-    let other = |e: store::StoreError| Fault::Other(e.to_string());
-    store::copy(&folder.join(DATA_FILE), &copy).map_err(other)?;
-    // Windows starts only what ends with .exe without asking.
-    let trial = waiting(folder).join("trial.exe");
-    std::fs::copy(new, &trial)?;
-    if let Err(reason) = shop.check(&trial, &copy) {
-        let _ = std::fs::remove_file(&copy);
-        let file = backups.join(format!("{version}.txt"));
-        std::fs::write(&file, format!("BS IP Scanner {version}\r\n{reason}\r\n"))?;
-        return Err(Fault::DoesNotStart(file));
+    let data = folder.join(DATA_FILE);
+    if data.exists() {
+        try_with(shop, folder, &data, new, versions)?;
     }
     let old = exe.with_extension("old");
     let _ = std::fs::remove_file(&old);
@@ -425,6 +430,34 @@ fn try_and_change(
         return Err(e.into());
     }
     Ok(())
+}
+
+/// Copies the data and lets the new exe open the copy.
+fn try_with(
+    shop: &dyn Shop,
+    folder: &Path,
+    data: &Path,
+    new: &Path,
+    (own, version): (Version, Version),
+) -> Result<(), Fault> {
+    let (backups, waiting) = (backups(folder), waiting(folder));
+    std::fs::create_dir_all(&backups)?;
+    std::fs::create_dir_all(&waiting)?;
+    let copy = backups.join(format!("bs-ip-scanner-{own}-{}.db", now()));
+    let other = |e: store::StoreError| Fault::Other(e.to_string());
+    store::copy(data, &copy).map_err(other)?;
+    // Windows starts only what ends with .exe without asking.
+    let trial = waiting.join("trial.exe");
+    std::fs::copy(new, &trial)?;
+    let checked = shop.check(&trial, &copy);
+    let _ = std::fs::remove_file(&trial);
+    // Only when no version waits in it.
+    let _ = std::fs::remove_dir(&waiting);
+    let Err(reason) = checked else { return Ok(()) };
+    let _ = std::fs::remove_file(&copy);
+    let file = backups.join(format!("{version}.txt"));
+    std::fs::write(&file, format!("BS IP Scanner {version}\r\n{reason}\r\n"))?;
+    Err(Fault::DoesNotStart(file))
 }
 
 /// The work of `--check`: can this version read the data? It tries that with a copy of the copy,
@@ -509,6 +542,8 @@ pub mod made_up {
         exe: PathBuf,
         /// What the new version says when it is tried.
         pub says: Mutex<Result<(), String>>,
+        /// The exe that is tried has to be this one.
+        new: Mutex<Vec<u8>>,
     }
 
     pub const NEW: &[u8] = b"a new exe";
@@ -525,6 +560,7 @@ pub mod made_up {
                 key: signer.public().expect("a key has a public part"),
                 exe,
                 says: Mutex::new(Ok(())),
+                new: Mutex::new(NEW.into()),
                 signer: Mutex::new(signer),
             };
             shelf.fill("9.2.0");
@@ -540,7 +576,13 @@ pub mod made_up {
         pub fn empty() -> Self {
             let signer = Signer::new().expect("Windows makes keys");
             let (key, exe, says) = ([0; 64], PathBuf::new(), Mutex::new(Ok(())));
-            Self { files: Mutex::default(), signer: Mutex::new(signer), key, exe, says }
+            let (files, new) = (Mutex::default(), Mutex::default());
+            Self { files, signer: Mutex::new(signer), key, exe, says, new }
+        }
+
+        #[cfg(test)]
+        pub fn takes(&self, exe: &str) {
+            *self.new.lock().unwrap() = exe.into();
         }
 
         fn fill(&self, version: &str) {
@@ -595,7 +637,7 @@ pub mod made_up {
             Some(self.exe.clone())
         }
         fn check(&self, new: &Path, copy: &Path) -> Result<(), String> {
-            assert_eq!(std::fs::read(new).unwrap(), NEW);
+            assert_eq!(std::fs::read(new).unwrap(), *self.new.lock().unwrap());
             assert_eq!(try_copy(copy), 0);
             self.says.lock().unwrap().clone()
         }

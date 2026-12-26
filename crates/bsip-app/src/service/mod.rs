@@ -18,6 +18,10 @@ pub mod watch;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
     Window,
+    /// The window of this exe, whatever is installed.
+    Here,
+    /// Remove the app; Windows or the settings asked for it.
+    Uninstall,
     Service,
     Tray,
     /// With administrator rights, for the user with this SID.
@@ -34,6 +38,8 @@ impl Start {
         let mut args = args.into_iter();
         let (first, second) = (args.next().unwrap_or_default(), args.next().unwrap_or_default());
         match first.as_str() {
+            crate::setup::HERE => Self::Here,
+            crate::setup::UNINSTALL => Self::Uninstall,
             "--service" => Self::Service,
             "--tray" => Self::Tray,
             "--install" => Self::Install(second),
@@ -54,6 +60,8 @@ mod tests {
         let start = |text: &str| Start::from_args(text.split_whitespace().map(str::to_string));
         assert_eq!(start(""), Start::Window);
         assert_eq!(start("--unknown"), Start::Window);
+        assert_eq!(start("--here"), Start::Here);
+        assert_eq!(start("--uninstall"), Start::Uninstall);
         assert_eq!(start("--service"), Start::Service);
         assert_eq!(start("--install S-1-5-21-1"), Start::Install("S-1-5-21-1".into()));
         assert_eq!(start("--link bsip-scanner:open"), Start::Link("bsip-scanner:open".into()));
