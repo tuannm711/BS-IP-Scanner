@@ -350,6 +350,14 @@
 - **Lesson:** for a service of someone else, read the rules for every kind of input the window accepts, and turn its
   usual refusals into a next step.
 
+## L-48: an icon without a way out
+
+- **Problem:** the menu of the icon had no "Exit". The owner found no way to end what runs in the background. The
+  hidden window of the icon also had the title of the app, so a second start could bring that one to the front.
+- **Cause:** the design knew only "pause" and "turn off"; the app looks for its open window by the title.
+- **Fix:** "Thoát" stops the service and ends the window and the icon; the hidden window has its own name.
+- **Lesson:** whatever runs in the background needs a visible way to end it, in the place where it is seen.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

@@ -61,6 +61,11 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
+/// Starts the service and the icon. After "Exit" neither of them runs.
+pub fn start(control: &dyn Control) -> Result<(), String> {
+    control.start().and_then(|()| control.tray(true))
+}
+
 /// Installs the service, moves the data to where both can use it, and starts the service.
 pub fn turn_on(control: &dyn Control, store: Store, path: &Path) -> Switched {
     let stay = |store, result| Switched { store, path: path.into(), result };
@@ -79,7 +84,7 @@ pub fn turn_on(control: &dyn Control, store: Store, path: &Path) -> Switched {
         (place, store) = (to.clone(), Store::open(&to));
     }
     // The program of the icon runs even when the user hides the icon: it also shows the notices.
-    let result = control.start().and_then(|()| control.tray(true));
+    let result = start(control);
     Switched { store, path: place, result }
 }
 
@@ -88,7 +93,7 @@ pub fn update(control: &dyn Control) -> Result<(), String> {
     let _ = control.tray(false);
     let installed = control.install();
     // The old one goes on when the new one could not be put in.
-    let started = control.start().and_then(|()| control.tray(true));
+    let started = start(control);
     installed.and(started)
 }
 
@@ -227,6 +232,13 @@ pub mod tests {
         assert!(!t.fake.home.exists(), "nothing is left behind");
         let asked = t.fake.asked.lock().unwrap().clone();
         assert_eq!(asked, ["install", "start", "tray", "no tray", "remove"]);
+    }
+
+    #[test]
+    fn after_an_exit_the_icon_comes_back_with_the_service() {
+        let (t, _store) = Test::new("exit");
+        assert_eq!(start(&t.fake), Ok(()));
+        assert_eq!(*t.fake.asked.lock().unwrap(), ["start", "tray"]);
     }
 
     #[test]
