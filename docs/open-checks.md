@@ -86,6 +86,9 @@ They were only tried with 127.0.0.1 and made-up numbers. Ask the owner of the ne
 0.1.0 was published on 2026-12-25. An exe with the version 0.0.9 fetched it from GitHub, refused it with one changed
 byte, installed it and kept its data (`the_published_version_replaces_an_older_one`). Defender found nothing in the exe.
 
+0.1.1 was published on 2026-12-26. The same test put it in the place of the published 0.1.0, and it started with the
+old data. Defender found nothing in it.
+
 | Check | How | Added |
 |---|---|---|
 | The first update in the window | 0.1.0 offers, loads and installs 0.1.1 by its buttons; data and settings stay | 2026-12-25 |
