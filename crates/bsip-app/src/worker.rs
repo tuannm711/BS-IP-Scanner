@@ -17,7 +17,9 @@ use crate::service::control::Control;
 use crate::service::watch::{Post, SendError};
 use crate::service::secret::{self, Purpose};
 use crate::service::{switch, tray::GO};
+use crate::screens::setup::News as SetupNews;
 use crate::settings::Settings;
+use crate::setup::{self, Place};
 use crate::shield::{self, Shield};
 use crate::update::{self, Shop, Version};
 use crate::watching::{History, ServiceNow, Setup, Watching};
@@ -268,6 +270,8 @@ pub enum Msg {
     Go(String),
     /// About a newer version of the app.
     Update(update::News),
+    /// About installing the app.
+    Setup(SetupNews),
     /// Something could not be read or saved.
     Failed(String),
 }
@@ -279,6 +283,7 @@ pub struct Outside {
     pub control: Arc<dyn Control>,
     pub post: Arc<dyn Post>,
     pub shop: Arc<dyn Shop>,
+    pub place: Arc<dyn Place>,
     /// The folder of this user, where the data is without monitoring.
     pub own: PathBuf,
 }
@@ -482,6 +487,36 @@ impl Worker {
     pub fn clean_up(&self, folder: PathBuf) {
         let own = self.outside.own.clone();
         self.beside(move |shop, _| update::clean_up(shop.exe(), &[folder, own]));
+    }
+
+    /// Reads how this exe stands to Windows; [`Msg::Setup`] brings it.
+    pub fn look_at_setup(&self, refresh: bool) {
+        self.setup(move |place| {
+            if refresh {
+                setup::refresh(place);
+            }
+            Some(SetupNews::State(setup::state(place)))
+        });
+    }
+
+    pub fn install(&self, desktop: bool) {
+        self.setup(move |place| Some(SetupNews::Installed(setup::install(place, desktop))));
+    }
+
+    pub fn set_desktop(&self, on: bool) {
+        self.setup(move |place| {
+            let _ = setup::set_desktop(place, on);
+            Some(SetupNews::State(setup::state(place)))
+        });
+    }
+
+    fn setup(&self, work: impl FnOnce(&dyn Place) -> Option<SetupNews> + Send + 'static) {
+        let (place, out) = (self.outside.place.clone(), self.out.clone());
+        std::thread::spawn(move || {
+            if let Some(news) = work(place.as_ref()) {
+                out.send(Msg::Setup(news));
+            }
+        });
     }
 
     /// Looks for a newer file of known weaknesses; [`Msg::Flaws`] brings this and what follows.
@@ -1646,7 +1681,8 @@ mod tests {
     fn outside(folder: &Path, network: Arc<Fake>) -> Outside {
         let control = Arc::new(switch::tests::Fake::new(folder.join("shared")));
         let shop = Arc::new(update::made_up::Shelf::empty());
-        Outside { network, control, post: Arc::new(NoPost), shop, own: folder.into() }
+        let place = Arc::new(setup::made_up::Pretend::new(folder));
+        Outside { network, control, post: Arc::new(NoPost), shop, place, own: folder.into() }
     }
 
     struct NoPost;

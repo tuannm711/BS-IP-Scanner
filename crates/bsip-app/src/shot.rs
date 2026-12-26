@@ -40,6 +40,45 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// Saves the picture that has come, and goes on to the next step.
+    fn keep(&mut self, ctx: &egui::Context) {
+        let picture = ctx.input(|i| {
+            i.raw.events.iter().find_map(|e| match e {
+                Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        let Some(image) = picture else { return };
+        let name = self.steps.pop_front().unwrap_or_default();
+        let name: String =
+            name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        let file = self.folder.join(format!("{:02}-{name}.png", self.number));
+        let pixels: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+        let _ = crate::png::write(&file, image.size[0], image.size[1], &pixels);
+        self.number += 1;
+        (self.frames, self.asked) = (0, false);
+    }
+
+    /// The same for a window with one card.
+    pub fn drive_card(&mut self, ctx: &egui::Context, mut step: impl FnMut(&str)) {
+        ctx.request_repaint();
+        self.keep(ctx);
+        let Some(now) = self.steps.front() else {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        };
+        if self.frames == 0 {
+            step(now);
+        }
+        self.frames += 1;
+        if self.frames > 20 && !self.asked {
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));
+            self.asked = true;
+        }
+    }
+}
+
 impl App {
     pub fn shot_input(&mut self, raw: &mut egui::RawInput) {
         if let Some(events) = self.shots.as_mut().and_then(|plan| plan.input.pop_front()) {
@@ -205,6 +244,13 @@ impl App {
                 self.settings.update_notes = "Xem switch, cổng và VLAN qua SNMP\nSơ đồ mạng".into();
                 self.dialog = Some(Dialog::Updated);
             }
+            "install" => self.ask_to_install(),
+            // Installs the app, and removes the one that is installed.
+            "turn" if self.setup.state.as_ref().is_some_and(|s| s.here) => self.uninstall(),
+            "turn" => self.install(true),
+            "notinstalled" => self.show_failed_setup(),
+            "installed" => self.dialog = Some(Dialog::Installed),
+            "removebusy" => self.dialog = Some(Dialog::RemoveBusy { stopping: false }),
             "none" => self.dialog = None,
             "accesses" => self.dialog = Some(Dialog::Accesses),
             "access" => {
@@ -385,22 +431,7 @@ impl App {
     pub fn drive_shots(&mut self, ctx: &egui::Context) {
         let Some(mut plan) = self.shots.take() else { return };
         ctx.request_repaint();
-        let picture = ctx.input(|i| {
-            i.raw.events.iter().find_map(|e| match e {
-                Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(image) = picture {
-            let name = plan.steps.pop_front().unwrap_or_default();
-            let name: String =
-                name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-            let file = plan.folder.join(format!("{:02}-{name}.png", plan.number));
-            let pixels: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
-            let _ = crate::png::write(&file, image.size[0], image.size[1], &pixels);
-            plan.number += 1;
-            (plan.frames, plan.asked) = (0, false);
-        }
+        plan.keep(ctx);
         let Some(step) = plan.steps.front().cloned() else {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
@@ -412,7 +443,7 @@ impl App {
         // `running` is a picture in the middle of the scan, the others wait for its end.
         let busy = match step.as_str() {
             "running" => self.running.as_ref().is_none_or(|r| r.started.elapsed().as_secs() < 2),
-            "close" => false,
+            "close" | "removebusy" => false,
             _ => self.running.is_some() || self.wanted.is_some(),
         };
         let ready = plan.frames > 20 && plan.input.is_empty();

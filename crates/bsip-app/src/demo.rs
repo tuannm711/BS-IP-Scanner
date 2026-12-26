@@ -360,6 +360,20 @@ pub fn fill_minute(targets: &mut [Target]) {
     }
 }
 
+/// `BSIP_DEMO_SETUP` says what is installed: `none`, `old`, `newer`, or this one, which runs. With
+/// `trial` real programs are started, see [`crate::setup::made_up::Trial`].
+pub fn place(folder: &Path) -> std::sync::Arc<dyn crate::setup::Place> {
+    use crate::setup::made_up::{Pretend, Trial};
+    let root = folder.join("windows");
+    std::sync::Arc::new(match std::env::var("BSIP_DEMO_SETUP").as_deref() {
+        Ok("trial") => return std::sync::Arc::new(Trial(root)),
+        Ok("none") => Pretend::new(&root),
+        Ok("old") => Pretend::with(&root, "0.1.0"),
+        Ok("newer") => Pretend::with(&root, "9.2.0"),
+        _ => Pretend::with(&root, env!("CARGO_PKG_VERSION")).installed_runs(),
+    })
+}
+
 /// The master password of the made-up profiles.
 pub const PASSWORD: &str = "mot cau de thu phan mem";
 

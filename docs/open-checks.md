@@ -2,7 +2,7 @@
 
 Checks that need the owner, a real network or another computer. They should be done
 before a release. The owner decided on 2026-12-25 to publish 0.1.0 with them open, and on 2026-12-26,
-after trying most functions, to publish 0.1.1. The notes of a release name what has no result from real equipment.
+after trying most functions, to publish 0.1.1, and 0.1.2 on the same day. The notes of a release name what has no result from real equipment.
 
 | Check | How | Added |
 |---|---|---|
@@ -81,10 +81,28 @@ They were only tried with 127.0.0.1 and made-up numbers. Ask the owner of the ne
 | By the service | DHCP search every hour, speed once a week, assessment once a month: they come at their time, only at the site | 2026-12-25 |
 | The report | Print the PDF, open the Excel file, once with and once without addresses | 2026-12-25 |
 
+## Installing and removing
+
+Tried on 2026-12-26 with real programs and shortcuts in one folder: installing, opening again, 0.1.2 in the place of
+0.1.1 with a copy of the data, and an installed app that removes itself. The entry of Windows, the real Start menu
+and the service were stand-ins.
+
+| Check | How | Added |
+|---|---|---|
+| Installing | Open the loaded exe on an account that never had the app, "Cài vào máy này": Start menu, desktop and the list of apps in the settings of Windows show it, with icon and size | 2026-12-26 |
+| Removing from Windows | Settings of Windows, Apps, BS IP Scanner, remove: the question of the app comes. Without the tick the data is there after installing again | 2026-12-26 |
+| Removing with the data | Tick the box: the second question counts what is lost. After it neither `%LOCALAPPDATA%\BS IP Scanner` nor `Programs\BS IP Scanner` is there | 2026-12-26 |
+| With monitoring | Remove with the service on, first "No" to Windows, then "Yes". After "No" everything works as before; after "Yes" service and icon are gone and the data is back in the folder of the user | 2026-12-26 |
+| The icon in the corner | With an installed app it opens that one, and a window opened there can update itself | 2026-12-26 |
+| SmartScreen and Defender | A loaded exe that installs itself on a clean computer: nothing is blocked | 2026-12-26 |
+
 ## Updates
 
 0.1.0 was published on 2026-12-25. An exe with the version 0.0.9 fetched it from GitHub, refused it with one changed
 byte, installed it and kept its data (`the_published_version_replaces_an_older_one`). Defender found nothing in the exe.
+
+0.1.1 was published on 2026-12-26. The same test put it in the place of the published 0.1.0, and it started with the
+old data. Defender found nothing in it.
 
 | Check | How | Added |
 |---|---|---|

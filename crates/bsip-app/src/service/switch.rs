@@ -97,23 +97,18 @@ pub fn update(control: &dyn Control) -> Result<(), String> {
     installed.and(started)
 }
 
-/// Takes the service out and brings the data back to the folder of the user.
-pub fn turn_off(control: &dyn Control, store: Store, (path, own): (&Path, &Path)) -> Switched {
-    let stay = |store, result| Switched { store, path: path.into(), result };
+/// Takes the icon and the service out. The data stays where it is.
+pub fn take_out(control: &dyn Control) -> Result<(), String> {
     let _ = control.tray(false);
-    if let Err(e) = control.remove() {
+    control.remove().inspect_err(|_| {
         let _ = control.tray(true);
-        return stay(Ok(store), Err(e));
-    }
-    let to = own.join(DATA_FILE);
-    if to == path {
-        return stay(Ok(store), Ok(()));
-    }
-    drop(store);
-    if let Err(e) = move_file(path, &to) {
-        // It works from there as well, and the next start finds it.
-        return stay(Store::open(path), Err(e));
-    }
+    })
+}
+
+/// Moves the closed database from the shared folder to the one of the user, with what is beside
+/// it.
+pub fn bring_back(control: &dyn Control, (path, own): (&Path, &Path)) -> Result<(), String> {
+    move_file(path, &own.join(DATA_FILE))?;
     if let Some(home) = control.home().filter(|h| path.starts_with(h)) {
         for file in [super::log::FILE, "service.old.log"] {
             let _ = std::fs::remove_file(home.join(file));
@@ -123,6 +118,24 @@ pub fn turn_off(control: &dyn Control, store: Store, (path, own): (&Path, &Path)
         // Only when nothing else is in it.
         let _ = std::fs::remove_dir(home);
     }
+    Ok(())
+}
+
+/// Takes the service out and brings the data back to the folder of the user.
+pub fn turn_off(control: &dyn Control, store: Store, (path, own): (&Path, &Path)) -> Switched {
+    let stay = |store, result| Switched { store, path: path.into(), result };
+    if let Err(e) = take_out(control) {
+        return stay(Ok(store), Err(e));
+    }
+    let to = own.join(DATA_FILE);
+    if to == path {
+        return stay(Ok(store), Ok(()));
+    }
+    drop(store);
+    if let Err(e) = bring_back(control, (path, own)) {
+        // It works from there as well, and the next start finds it.
+        return stay(Store::open(path), Err(e));
+    }
     Switched { store: Store::open(&to), path: to, result: Ok(()) }
 }
 
@@ -130,6 +143,7 @@ pub fn turn_off(control: &dyn Control, store: Store, (path, own): (&Path, &Path)
 pub mod tests {
     use super::super::control::Status;
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
     /// A Windows of its own: a folder, and a list of what was asked.
@@ -138,6 +152,7 @@ pub mod tests {
         pub asked: Mutex<Vec<&'static str>>,
         pub refuse: Mutex<Option<&'static str>>,
         pub status: Mutex<Status>,
+        pub foreign: AtomicBool,
     }
 
     impl Fake {
@@ -147,6 +162,7 @@ pub mod tests {
                 asked: Mutex::default(),
                 refuse: Mutex::default(),
                 status: Mutex::new(Status::NotInstalled),
+                foreign: AtomicBool::new(false),
             }
         }
 
@@ -168,6 +184,9 @@ pub mod tests {
         }
         fn home(&self) -> Option<PathBuf> {
             Some(self.home.clone())
+        }
+        fn is_foreign(&self) -> bool {
+            self.foreign.load(Ordering::Relaxed)
         }
         fn install(&self) -> Result<(), String> {
             self.ask("install", Some(Status::Stopped))?;
