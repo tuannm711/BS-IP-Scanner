@@ -6,9 +6,9 @@ use super::install;
 use super::toast::{self, Wish, APP_ID, SCHEME};
 use crate::i18n::{now, set_english, tr};
 use crate::settings::Settings;
-use crate::{logo, wide, DATA_FILE, NAME};
+use crate::{logo, trf, wide, DATA_FILE, NAME};
 use bsip_core::store::{Notice, Owner, State, Store, StoreError};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::process::Command;
@@ -42,6 +42,7 @@ const OPEN: usize = 1;
 const SCAN: usize = 2;
 const SETUP: usize = 3;
 const GO_ON: usize = 4;
+const LEAVE: usize = 5;
 const PAUSE: usize = 10;
 
 struct Tray {
@@ -57,6 +58,8 @@ struct Tray {
 
 thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    /// A question is on the screen; a second menu would ask it twice.
+    static IS_ASKING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn open_store() -> Option<Store> {
@@ -75,7 +78,7 @@ pub fn run() {
         return;
     }
     let Some(store) = open_store() else { return };
-    let (class, name) = (wide(CLASS), wide(NAME));
+    let class = wide(CLASS);
     // SAFETY: the usual loop of a window that nobody sees. Texts end with 0 and live long enough.
     unsafe {
         let module = GetModuleHandleW(null());
@@ -87,7 +90,8 @@ pub fn run() {
         let window = CreateWindowExW(
             0,
             class.as_ptr(),
-            name.as_ptr(),
+            // Not the name of the app: the real window is looked for by that.
+            class.as_ptr(),
             WS_OVERLAPPED,
             0,
             0,
@@ -131,6 +135,7 @@ unsafe extern "system" fn on_message(
 ) -> LRESULT {
     match message {
         WM_TIMER => tick(),
+        CLICKED if IS_ASKING.get() => {}
         CLICKED => match l as u32 {
             WM_LBUTTONUP => with(|t| open(&t.store, Wish::Monitor.code())),
             WM_RBUTTONUP | WM_CONTEXTMENU => menu(window),
@@ -356,6 +361,8 @@ fn menu(window: HWND) {
             add(menu, MF_POPUP, choices as usize, tr("Tạm dừng", "Pause"));
         }
         add(menu, MF_STRING, SETUP, tr("Thiết lập giám sát", "Monitoring settings"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        add(menu, MF_STRING, LEAVE, tr("Thoát", "Exit"));
         SetMenuDefaultItem(menu, OPEN as u32, 0);
         let mut at = POINT { x: 0, y: 0 };
         GetCursorPos(&mut at);
@@ -370,6 +377,9 @@ fn menu(window: HWND) {
         }
         chosen as usize
     };
+    if chosen == LEAVE {
+        return leave(window);
+    }
     with(|t| {
         // The service looks at the database every second; when it does not run, nothing happens.
         let _ = match chosen {
@@ -384,6 +394,48 @@ fn menu(window: HWND) {
         };
         t.version = None;
     });
+}
+
+/// Ends everything that runs: the service, the window and this icon. Nothing is taken out, so
+/// Windows starts the service and the icon again with the computer.
+fn leave(window: HWND) {
+    let title = tr("Thoát BS IP Scanner", "Exit BS IP Scanner");
+    let text = tr(
+        "Dừng giám sát và thoát hẳn?\n\nSẽ không có cảnh báo nào cho đến khi máy khởi động lại, \
+         hoặc bạn mở phần mềm, vào Giám sát và bấm Khởi động lại. Dữ liệu và lịch sử vẫn còn.",
+        "Stop monitoring and exit?\n\nThere will be no notices until the computer starts again, \
+         or you open the app, go to Monitoring and press Restart. Data and history stay.",
+    );
+    if ask(title, text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    // Stopping can take some seconds. The icon goes first, to show that the click counted.
+    with(Tray::hide);
+    if let Err(e) = install::stop() {
+        with(|t| t.version = None);
+        let text = trf!("Dịch vụ không dừng: {}", "The service does not stop: {}", e);
+        ask(title, &text, MB_ICONERROR);
+        return;
+    }
+    let app = crate::running_window();
+    // SAFETY: a message to the window of the app, which asks about unsaved changes as always,
+    // and the end of a window of this thread.
+    unsafe {
+        if !app.is_null() {
+            PostMessageW(app, WM_CLOSE, 0, 0);
+        }
+        DestroyWindow(window);
+    }
+}
+
+fn ask(title: &str, text: &str, kind: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    IS_ASKING.set(true);
+    let flags = kind | MB_SETFOREGROUND | MB_TOPMOST;
+    // SAFETY: both texts end with 0 and live until the call returns.
+    let answer =
+        unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), flags) };
+    IS_ASKING.set(false);
+    answer
 }
 
 /// Opens the window, or brings the open one to the front, at a screen.

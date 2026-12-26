@@ -42,6 +42,9 @@ A service cannot show anything on the screen of the user, which is why the tray 
    service. When any step fails, the database is opened where it was, and the reason is shown.
 4. The tray is entered under `Run` of the user and started. The switch "Biểu tượng ở góc màn hình"
    hides only the icon: the program goes on, because it also shows the notices.
+5. "Thoát" in the menu of the icon asks once, then stops the service and closes the window and the
+   icon. Nothing is removed: the service and the icon start again with Windows, or with
+   "Khởi động lại" in the window (added on 2026-12-26 on the owner's word).
 
 Turning off does the same backwards. The history stays unless the user ticks the box.
 

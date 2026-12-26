@@ -29,6 +29,7 @@ No automatic test installs a service, writes to `ProgramData` or the registry, o
 | Restart of Windows | Without signing in for five minutes, then sign in: these minutes were measured, and the icon is there | 2026-12-24 |
 | A lost device | Unplug a watched, unimportant device: a notice after about 3 minutes, one more when it is back. Try both buttons of the notice | 2026-12-24 |
 | The icon | Its menu, the red and the grey dot, pausing. Hide it in the settings: notices still come | 2026-12-24 |
+| Exit | Right click on the icon, "Thoát": it asks once, then no `BSIPScanner.exe` is left, without a question about rights. "Khởi động lại" in the window brings both back, and so does a restart of Windows | 2026-12-26 |
 | Sleep | Let the computer sleep for ten minutes: "Không đo", no outage and no notice | 2026-12-24 |
 | Another network | Take the laptop elsewhere, or use a phone hotspot: the service pauses and measures nothing there | 2026-12-24 |
 | Another Windows account | It cannot open `C:\ProgramData\BS IP Scanner`; the app starts there with its own data | 2026-12-24 |
