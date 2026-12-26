@@ -83,7 +83,7 @@ They were only tried with 127.0.0.1 and made-up numbers. Ask the owner of the ne
 
 ## Installing and removing
 
-Tried on 2026-12-26 with real programs and shortcuts in one folder: installing, opening again, 0.2.0 in the place of
+Tried on 2026-12-26 with real programs and shortcuts in one folder: installing, opening again, 0.1.2 in the place of
 0.1.1 with a copy of the data, and an installed app that removes itself. The entry of Windows, the real Start menu
 and the service were stand-ins.
 
