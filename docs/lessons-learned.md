@@ -358,6 +358,31 @@
 - **Fix:** "Thoát" stops the service and ends the window and the icon; the hidden window has its own name.
 - **Lesson:** whatever runs in the background needs a visible way to end it, in the place where it is seen.
 
+## L-49: "nothing to install" was not what people look for
+
+- **Problem:** the owner looked for a setup file, and found only an exe that runs.
+- **Cause:** one exe was planned as an advantage. Nobody had asked how a user finds the app again a week later, or
+  how to remove it.
+- **Fix:** the exe offers to install itself for this user, and Windows lists it so that it can be removed.
+- **Lesson:** plan the first hour and the last one of a program as well: how it comes, where it is found again, how it
+  goes.
+
+## L-50: what only reads a database can leave files behind
+
+- **Problem:** after a look at the data with a read-only connection, two files lay beside the database, and the test
+  that lists what is left failed.
+- **Cause:** SQLite in WAL mode makes `-wal` and `-shm` for every reader, and one that may not write cannot take them
+  away.
+- **Fix:** `Peek` opens the file for writing and never writes.
+- **Lesson:** a test that compares the whole folder finds what a test of single files misses.
+
+## L-51: a text chosen before the language is known
+
+- **Problem:** the titles of the two small windows were always Vietnamese.
+- **Cause:** `tr` ran in `main`, before the settings with the language were read.
+- **Fix:** both texts go into the window, which chooses after reading.
+- **Lesson:** call `tr` where a text is shown, never before the settings are there.
+
 ## First real network, 2026-12-24
 
 A /24 with 21 devices: discovery 8.4 s, ports 1.5 s, names 1.0 s, 11 s in total. Two scans in a row gave

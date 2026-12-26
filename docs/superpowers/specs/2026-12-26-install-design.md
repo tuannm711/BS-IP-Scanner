@@ -1,7 +1,7 @@
 # Installing and removing the app
 
-Draft of 2026-12-26, drawn as Figma frames 141 to 152 (section `Cài đặt và gỡ phần mềm`).
-**Waiting for the word of the owner; nothing of it is built.** Planned for 0.2.0.
+Approved by the owner on 2026-12-26 as Figma frames 141 to 152 (section `Cài đặt và gỡ phần mềm`), and built for
+0.2.0.
 
 ## 1. What it does
 
@@ -29,7 +29,8 @@ The data stays where it is, in both ways of running. Nothing is ever kept on a U
 
 ## 3. Installing
 
-1. Copy the exe under another name into the folder, compare the hash, rename.
+1. Copy the exe under another name into the folder, read it again and compare, rename. The mark that Windows puts
+   on files from the internet stays behind.
 2. Write the entries: Start menu, desktop, `HKCU\...\CurrentVersion\Uninstall\BSIPScanner`.
 3. Start the installed one and close. It says where to find the app from now on (143).
 
@@ -50,8 +51,13 @@ From the settings (146) or from Windows, which starts the installed exe with `--
 3. Take out the entries and the icon in the corner.
 4. Only when ticked, and after a second question that counts what is lost (149): delete the data. Only files the
    app knows are deleted, and the folder only when it is empty then. The question offers a backup of the
-   profiles first.
-5. Delete the exe. A running exe cannot delete itself, so a helper outside the folder does it after the end.
+   profiles first: the app opens there, and the removal is started again afterwards.
+5. The exe. Windows does not delete a program that runs, but it can be moved. It goes to
+   `%TEMP%\BS IP Scanner\removed-<number>`, which the app empties at its next start, and otherwise Windows does
+   when it cleans up. So no second program is needed that deletes the first one.
+
+The order on the disk is service, exe, entries, data: whatever fails, the data is the last thing that goes. The
+open window of the app is asked to close first. When it does not, because it asks something, nothing is changed.
 
 An exe that runs directly has nothing to remove; the settings show 147 instead.
 
@@ -60,3 +66,7 @@ An exe that runs directly has nothing to remove; the settings show 147 instead.
 Folder, entries and the start of a program are a trait, as with the service and the update. No test writes to the
 registry, the Start menu or the desktop. The real way is checked by hand: install, update, remove with and
 without data, with the service on and off, on a clean Windows.
+
+A debug build with `BSIP_DEMO=1`, `BSIP_DEMO_SETUP=trial` and a `BSIP_DATA_DIR` goes the whole way with real
+programs and shortcuts inside that folder. `BSIP_SHOTS=none,turn` then installs, starts the installed one, and lets
+that one remove itself.

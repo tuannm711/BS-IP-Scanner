@@ -46,7 +46,7 @@ const ACCOUNT: &str = "NT AUTHORITY\\LocalService";
 const FOREIGN_FOLDER: i32 = 0x2000_0001;
 const BAD_SID: i32 = 0x2000_0002;
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     let mut text: PWSTR = null_mut();
     // SAFETY: Windows gives a text that ends with 0, which is freed after it was copied.
     unsafe {
@@ -479,6 +479,11 @@ pub fn help(user: Option<&str>) -> i32 {
     done.map_or_else(|e| e.raw_os_error().filter(|n| *n != 0).unwrap_or(1460), |()| 0)
 }
 
+/// What is said when the user does not give the rights.
+pub fn no_rights() -> String {
+    explain(ERROR_CANCELLED as i32)
+}
+
 /// Starts this exe with administrator rights and waits for it. Windows asks the user.
 fn elevated(arguments: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -527,14 +532,8 @@ fn explain(code: i32) -> String {
 /// The real Windows.
 pub struct Windows;
 
-impl Windows {
-    /// Another user of this computer turned it on, and this one cannot read the data.
-    fn is_of_another_user(&self) -> bool {
-        let own = home().map(|h| h.join(crate::DATA_FILE));
-        let can_write = |p: PathBuf| std::fs::OpenOptions::new().write(true).open(p).is_ok();
-        let folder_is_closed = home().is_some_and(|h| is_ours(&h) && h.read_dir().is_err());
-        folder_is_closed || own.is_some_and(|p| p.exists() && !can_write(p))
-    }
+fn can_write(file: &Path) -> bool {
+    std::fs::OpenOptions::new().read(true).write(true).open(file).is_ok()
 }
 
 impl Control for Windows {
@@ -554,8 +553,18 @@ impl Control for Windows {
         home()
     }
 
+    fn shared(&self) -> Option<PathBuf> {
+        home().filter(|h| is_ours(h) && can_write(&h.join(crate::DATA_FILE)))
+    }
+
+    fn is_foreign(&self) -> bool {
+        let folder_is_closed = home().is_some_and(|h| is_ours(&h) && h.read_dir().is_err());
+        let file = home().map(|h| h.join(crate::DATA_FILE));
+        folder_is_closed || file.is_some_and(|p| p.exists() && !can_write(&p))
+    }
+
     fn install(&self) -> Result<(), String> {
-        if self.is_of_another_user() {
+        if self.is_foreign() {
             return Err(tr(
                 "Một tài khoản Windows khác trên máy này đã bật giám sát.",
                 "Another Windows account of this computer has turned on monitoring.",

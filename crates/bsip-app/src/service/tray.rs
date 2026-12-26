@@ -5,6 +5,7 @@ use super::glance::{pauses, Glance};
 use super::install;
 use super::toast::{self, Wish, APP_ID, SCHEME};
 use crate::i18n::{now, set_english, tr};
+use crate::registry::{self, write};
 use crate::settings::Settings;
 use crate::{logo, trf, wide, DATA_FILE, NAME};
 use bsip_core::store::{Notice, Owner, State, Store, StoreError};
@@ -16,10 +17,6 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
-};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NONE, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW,
@@ -438,10 +435,12 @@ fn ask(title: &str, text: &str, kind: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     answer
 }
 
-/// Opens the window, or brings the open one to the front, at a screen.
+/// Opens the window, or brings the open one to the front, at a screen. The installed exe comes
+/// before this one, which a user cannot update.
 fn open(store: &Store, screen: &str) {
     let _ = store.set_setting(GO, screen);
-    if let Ok(exe) = std::env::current_exe() {
+    let installed = crate::setup::installed(&crate::setup::Windows);
+    if let Some(exe) = installed.or(std::env::current_exe().ok()) {
         let _ = Command::new(exe).spawn();
     }
 }
@@ -462,54 +461,18 @@ fn pictures() -> PathBuf {
     crate::own_folder().join("pictures")
 }
 
-fn write(key: &str, name: Option<&str>, value: &str) -> io::Result<()> {
-    let (key, name) = (wide(key), name.map(wide));
-    let value = wide(value);
-    let mut open: HKEY = null_mut();
-    // SAFETY: texts end with 0, the length is in bytes, and the key is closed.
-    let error = unsafe {
-        let made = RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            key.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            null(),
-            &mut open,
-            null_mut(),
-        );
-        if made != 0 {
-            made
-        } else {
-            let name = name.as_ref().map_or(null(), |n| n.as_ptr());
-            let len = value.len() as u32 * 2;
-            let set = RegSetValueExW(open, name, 0, REG_SZ, value.as_ptr().cast(), len);
-            RegCloseKey(open);
-            set
-        }
-    };
-    if error == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(error as i32))
-    }
-}
-
 /// Enters the icon for every sign-in and starts it, or takes everything back.
 pub fn set(on: bool) -> io::Result<()> {
     let app = format!("{APP}\\{APP_ID}");
     let scheme = format!("{CLASSES}\\{SCHEME}");
     if !on {
-        // SAFETY: texts end with 0; what is not there needs no deleting.
-        unsafe {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr());
-            RegDeleteTreeW(HKEY_CURRENT_USER, wide(&app).as_ptr());
-            RegDeleteTreeW(HKEY_CURRENT_USER, wide(&scheme).as_ptr());
-            let window = find();
-            if !window.is_null() {
-                PostMessageW(window, WM_CLOSE, 0, 0);
-            }
+        registry::delete_value(RUN, NAME);
+        registry::delete(&app);
+        registry::delete(&scheme);
+        let window = find();
+        if !window.is_null() {
+            // SAFETY: a message to a window; it does no harm when that has gone.
+            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
         }
         let end = Instant::now() + Duration::from_secs(5);
         while !find().is_null() && Instant::now() < end {

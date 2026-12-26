@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "bsip-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bsip-core",
  "chrono",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "bsip-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",

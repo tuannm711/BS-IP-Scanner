@@ -184,6 +184,51 @@ fn open_with(path: &Path, migrations: &[&str]) -> Result<Connection> {
     Ok(db)
 }
 
+/// How much is in a file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub sites: usize,
+    pub devices: usize,
+    pub scans: usize,
+    pub customers: usize,
+    /// Files that are attached to customers.
+    pub files: usize,
+    /// The first hour that monitoring measured.
+    pub since: Option<i64>,
+}
+
+/// Reads from a file of any version, also while others use it, and never brings it to the newest
+/// form.
+pub struct Peek(Connection);
+
+impl Peek {
+    pub fn open(path: &Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        // One that may only read leaves the files beside it behind.
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        Ok(Self(db))
+    }
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.0.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).ok()
+    }
+
+    /// What an older file does not have counts as nothing.
+    pub fn counts(&self) -> Counts {
+        let number = |sql: &str| self.0.query_row(sql, [], |r| r.get::<_, i64>(0)).ok();
+        let count = |sql: &str| number(sql).map_or(0, |n| n as usize);
+        Counts {
+            sites: count("SELECT count(*) FROM site"),
+            devices: count("SELECT count(*) FROM device"),
+            scans: count("SELECT count(*) FROM scan"),
+            customers: count("SELECT count(*) FROM sealed WHERE sort = 1"),
+            files: count("SELECT count(*) FROM sealed WHERE sort = 2"),
+            since: number("SELECT min(first) FROM hour"),
+        }
+    }
+}
+
 fn backup_path(path: &Path, version: usize) -> PathBuf {
     path.with_extension(format!("v{version}.bak"))
 }
@@ -225,6 +270,26 @@ mod tests {
         let copy = Connection::open(backup_path(&path, 1)).unwrap();
         assert_eq!(count(&copy), Ok(1));
         drop((db, copy));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_look_changes_nothing() {
+        let dir = folder("peek");
+        let path = dir.join("data.db");
+        assert!(Peek::open(&path).is_err() && !path.exists());
+        let db = open_with(&path, &MIGRATIONS[..1]).unwrap();
+        db.execute_batch(
+            "INSERT INTO site (id, name, notes) VALUES (1, 'A', '');
+             INSERT INTO setting VALUES ('english', '1');",
+        )
+        .unwrap();
+        let peek = Peek::open(&path).unwrap();
+        assert_eq!(peek.counts(), Counts { sites: 1, ..Counts::default() });
+        assert_eq!((peek.setting("english").as_deref(), peek.setting("x")), (Some("1"), None));
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 1, "still the first version");
+        drop((db, peek));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
